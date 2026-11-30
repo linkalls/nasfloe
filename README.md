@@ -20,6 +20,8 @@
 | **RAID1 + ext4** | A virtual member fails; the surviving disk remains readable and writable. After a forced VM stop during rebuild, the array resumes and the file's SHA-256 matches. |
 | **Read-only storage CLI** | See disks, backing devices for mounted volumes, missing RAID1 members, and rebuild progress. No disk writes or authorization to format. |
 
+The [backup recovery fixture](docs/backup-validation.md) tests file recovery without the original array. It is not a production backup feature.
+
 These are virtual-machine results, not hardware or production guarantees. The RAM measurement is run-specific, not an idle-footprint claim. See the [boot measurements](docs/first-validation.md), [UEFI matrix](docs/uefi-validation.md), and [RAID1 interruption test](docs/raid1-interruption.md).
 
 ## Quick start

@@ -74,3 +74,8 @@ permission to operate on an array. No event service or user alert is installed.
 The QEMU tests compare CLI output against the expected absent, degraded,
 rebuilding and restored states in the disposable RAID1 fixture.
 See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).
+
+### Independent-disk recovery
+
+The [independent-disk recovery test](backup-validation.md) restores fixture files
+without the source RAID members, but is not a product backup feature.
