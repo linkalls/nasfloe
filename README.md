@@ -1,66 +1,88 @@
+<div align="center">
+  <img src="docs/assets/nasfloe-hero.svg" alt="Nasfloe OS: Less overhead. More storage." width="1120" />
+</div>
+
 # Nasfloe OS
 
-**Less overhead. More storage.** Minimal. Modular. Unlimited.
+**A small, local-first Linux distribution for network storage.** Nasfloe starts with a minimal Buildroot system and uses Linux MD for RAID. It is a purpose-built appliance, not a management screen added to a general-purpose distro.
 
-Nasfloe is an experimental, local-first NAS appliance based on Linux and
-Buildroot, not a management layer on a general-purpose distribution. The
-project's core will remain open source and free of artificial storage limits,
-cloud accounts, telemetry, advertising, and license keys.
+[Quick start](#quick-start) · [What's working](#whats-working) · [Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md) · [Release gates](docs/product-readiness.md)
 
-**Development prototype. Never run the fixtures against real storage.**
-The development outputs are a kernel, a compressed initramfs and a
-RAM-only UEFI boot image. There is no installer or persistent NAS yet.
+> [!WARNING]
+> **Development preview.** Try it in QEMU with disposable disks. There is no installer, persistent appliance setup, or authenticated file sharing yet. Do not use it for important data.
 
-## Build and verify
+## What's working
 
-Use an x86-64 Linux build host. Install the
-[Buildroot host prerequisites](https://buildroot.org/downloads/manual/manual.html#requirement)
-and an x86-64 QEMU system emulator. No root privileges, physical disks, GitHub
-Actions, or hosted compute are required to run the test.
+| Capability | Verified in QEMU |
+| :--- | :--- |
+| **UEFI disk boot** | **65.02 MiB** GPT image boots to the stock serial login prompt at **256 MiB** RAM. No direct kernel injection. |
+| **Minimal system** | Stock init and isolated DHCP boot at **64 MiB** RAM via direct kernel boot. Linux reported **19,784 KiB MemAvailable** after startup in this test. |
+| **RAID1 + ext4** | A virtual member fails; the surviving disk remains readable and writable. After a forced VM stop during rebuild, the array resumes and the file's SHA-256 matches. |
+| **Read-only storage CLI** | See disks, backing devices for mounted volumes, missing RAID1 members, and rebuild progress. No disk writes or authorization to format. |
+
+These are virtual-machine results, not hardware or production guarantees. The RAM measurement is run-specific, not an idle-footprint claim. See the [boot measurements](docs/first-validation.md), [UEFI matrix](docs/uefi-validation.md), and [RAID1 interruption test](docs/raid1-interruption.md).
+
+## Quick start
+
+Use an x86-64 Linux host with the [Buildroot host prerequisites](https://buildroot.org/downloads/manual/manual.html#requirement), QEMU, and Python 3.11 or later. The tests run without root privileges or physical disks.
+
+**1 · Build the development image**
 
 ```sh
-./scripts/build-image.sh                       # out/images/{bzImage,rootfs.cpio.gz}
-./scripts/build-uefi.sh                        # out/images/nasfloe-x86_64-uefi.img
-# Inside the development VM (local, read-only): nasfloectl disks --json
-./scripts/build-image.sh legal-info            # out/legal-info/
-python3 -m unittest discover -s tests -p 'test_*.py'
+./scripts/build-image.sh
+```
+
+**2 · Boot and test storage recovery**
+
+```sh
 python3 tests/qemu_boot.py --ram 64
 python3 tests/qemu_raid1.py --ram 256
 python3 tests/qemu_raid1.py --ram 128 --cut-rebuild
 ```
 
-For an optional disk-boot check, use the non-Secure-Boot x86-64 OVMF code
-and matching variables template installed on the build host:
+The RAID harness creates its own sparse disk files, disables guest networking, and injects a test-only init script. It never takes a host disk argument. The separate stock boot test uses isolated DHCP. Logs go to `out/test-logs/`.
+
+<details>
+<summary><strong>Boot the GPT image with UEFI</strong></summary>
 
 ```sh
-python3 tests/qemu_uefi.py --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+./scripts/build-uefi.sh
+python3 tests/qemu_uefi.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
 ```
 
-The test boots a copy of the GPT disk through firmware, without using QEMU's
-`-kernel` or `-initrd` options. Nothing is flashed, and the UEFI image is
-not an installer or intended to preserve system settings.
+Use the matching non-Secure-Boot x86-64 OVMF firmware and variables files installed on your host. The test boots a copy of `out/images/nasfloe-x86_64-uefi.img` without QEMU's direct kernel or initramfs injection. Nothing is flashed. The serial prompt is not administrator enrollment: the stock root account is locked.
 
-The QEMU harness creates three disposable sparse files, never accepts block
-devices, and does not give the guest a host network interface. Its test-only
-initramfs member is not part of the base image. It creates RAID1 using Linux MD
-and mdadm, formats ext4, writes a random payload, fails a member in software,
-checks degraded reads and writes, replaces that member, waits for rebuild, and
-boots a second VM with only the surviving and replacement disks. It compares
-a SHA-256 checksum across the two boots; no real hot-unplug is implied.
-Guest logs are written under `out/test-logs/`.
-Use Python 3.11 or later for the host tests. If retaining an output directory
-from a previous checkout, refresh the development config with
-`./scripts/build-image.sh nasfloe_qemu_x86_64_defconfig` before rebuilding.
+</details>
 
-`--ram` accepts 64/128/256/512/1024/2048 MiB. The separate boot smoke test
-uses stock init and isolated DHCP; the default root account is locked.
-Passing the RAID fixture does not establish the idle RAM or SMB requirements.
-The 128 MiB minimum, 64 MiB idle, and 100 MiB core are **targets**, not claims.
-See [first measurements](docs/first-validation.md), [roadmap](ROADMAP.md),
-and [architecture](docs/architecture.md).
-[Product release gates](docs/product-readiness.md) separate verified behavior from work still needed before real use.
-[UEFI validation](docs/uefi-validation.md) records the tested RAM configurations.
-[RAID1 interruption](docs/raid1-interruption.md) describes the VM power-cut check.
+<details>
+<summary><strong>Storage CLI, local checks, and rebuilding an existing checkout</strong></summary>
 
-The Nasfloe-authored source is Apache-2.0. Built images contain third-party
-components under separate licenses; see [third-party compliance](docs/third-party.md).
+From a privileged shell in a development guest that you control (the stock image has no enabled login):
+
+```sh
+nasfloectl disks --json
+nasfloectl protection --json
+nasfloectl raid --json
+```
+
+On the Linux build host:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py'
+./scripts/build-image.sh legal-info
+```
+
+If reusing an existing output directory after switching revisions, run `./scripts/build-image.sh nasfloe_qemu_x86_64_defconfig` before rebuilding. See [product readiness](docs/product-readiness.md) for what the storage reports can and cannot prove.
+
+</details>
+
+## What we're building toward
+
+- **Local by design.** No mandatory cloud account, license keys, telemetry, ads, or artificial storage limits.
+- **Data safety first.** Prefer established Linux storage tools. Test recovery before offering a write operation. RAID is not a backup.
+- **A small core.** Keep optional services separate. Authenticated sharing, an installer, and independent backup and restore are still release work.
+
+[Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Apache-2.0](LICENSE) · [Third-party software](docs/third-party.md)
+
+The Apache-2.0 license covers Nasfloe-authored code; built images include components under their own licenses.
