@@ -90,3 +90,8 @@ No physical installer or persistent settings are available yet.
 
 The [host-side update preflight](update-preflight.md) verifies development
 inputs without applying them. The OS still cannot apply or roll back updates.
+
+### Two-slot boot-load fallback
+
+The [A/B boot fixture](ab-fixture.md) boots B if GRUB cannot load A. It does
+not implement signed installation, trial boots or rollback after a kernel hang.

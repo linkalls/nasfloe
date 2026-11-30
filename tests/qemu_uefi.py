@@ -32,7 +32,8 @@ def main() -> None:
 
 
 def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
-                     ovmf_vars: Path, label: str = "uefi") -> None:
+                     ovmf_vars: Path, label: str = "uefi",
+                     expected: tuple[bytes, ...] = (), forbidden: tuple[bytes, ...] = ()) -> None:
     if "," in str(ovmf_code.resolve()):
         raise ValueError("OVMF code path cannot contain a comma")
     with tempfile.TemporaryDirectory(prefix="nasfloe-uefi-", dir="/tmp") as scratch:
@@ -70,7 +71,9 @@ def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
                         break
                     if b"nasfloe login:" in log:
                         passed = (b"nasfloe_boot=uefi-disk" in log and
-                                  b"Run /init as init process" in log)
+                                  b"Run /init as init process" in log and
+                                  all(marker in log for marker in expected) and
+                                  not any(marker in log for marker in forbidden))
                         break
         finally:
             if proc.poll() is None:
