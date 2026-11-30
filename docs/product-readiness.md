@@ -96,7 +96,9 @@ inputs without applying them. The OS still cannot apply or roll back updates.
 The [A/B boot fixture](ab-fixture.md) boots B if GRUB cannot load A. It does
 not implement signed installation or automatic recovery after a kernel hang.
 A separate trial test forces an early B kernel panic, then verifies the
-following two boots select A; boot-good promotion is not implemented.
+following two boots select A. Another test promotes B only after an in-guest
+readiness check, keeps it selected across cold boots, and falls back to A if
+GRUB later cannot load B. Neither test enables promotion in the stock OS.
 
 The same fixture verifies that a separate ext4 state partition keeps a
 settings file across a slot change. It does not yet persist stock OS

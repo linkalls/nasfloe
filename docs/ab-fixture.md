@@ -67,3 +67,26 @@ machine automatically, promote a successful trial, or install a signed
 image. It uses an emulated write-through disk and does not prove durability
 under physical power loss. The GRUB trial configuration and modules are not
 installed or activated in the normal A/B build.
+
+## Accept the trial only after guest readiness
+
+```sh
+python3 tests/qemu_ab_promote.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+The harness exercises two independent copies of the armed fixture. Both
+boot B once after GRUB persists the consumed trial flag. Without the expected
+settings, B declines the trial; the next boot reaches A without any changes
+apart from the flag. With the expected settings, B checks the read-only disk
+inventory and writes an acknowledgement to ext4 via a temporary file, rename
+and sync. GRUB recognizes it on two cold restarts and boots B without more
+writes. If B's boot files subsequently become unreadable, GRUB still boots A.
+
+The harness checks the ext4 state with read-only e2fsck, compares the saved
+settings and acknowledgement byte for byte, and verifies that no writes
+reached A, B, or any disk area outside the state partition and trial flag.
+The original test image stays unchanged. This does not exercise a power cut
+during promotion. The fixed test release and A/B identifiers are not bound
+to a signed production manifest. There is no watchdog, authenticated
+boot-good service, or in-OS updater in the stock image.
