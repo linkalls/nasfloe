@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::{attr, invalid, json_string, number};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+type Id = (u32, u32);
+type Graph = BTreeMap<Id, Node>;
+type Findings = BTreeMap<Id, BTreeSet<&'static str>>;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Node {
+    name: String,
+    backing: BTreeSet<Id>,
+    holders: BTreeSet<Id>,
+    partition: bool,
+    generation: Option<u64>,
+    read_only: bool,
+}
+
+fn id(s: &str) -> io::Result<Id> {
+    let (a, b) = s.split_once(':').ok_or_else(|| invalid("device number"))?;
+    Ok((number(a, "major")?, number(b, "minor")?))
+}
+
+fn at(path: &Path) -> io::Result<Id> {
+    id(&attr(&path.join("dev"))?)
+}
+
+fn relatives(path: &Path) -> io::Result<BTreeSet<Id>> {
+    fs::read_dir(path)?.map(|e| at(&e?.path())).collect()
+}
+
+fn graph(root: &Path) -> io::Result<Graph> {
+    let mut g = Graph::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().into_string().map_err(|_| invalid("block name"))?;
+        let p = entry.path().canonicalize()?;
+        let dev = at(&p)?;
+        let partition = match attr(&p.join("partition")) {
+            Ok(value) => {
+                if number::<u32>(&value, "partition")? == 0 {
+                    return Err(invalid("partition number"));
+                }
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        // Kernel partitions have a parent disk; only whole disks have diskseq.
+        let (generation, backing) = if partition {
+            let parent = p.parent().ok_or_else(|| invalid("partition parent"))?;
+            (None, BTreeSet::from([at(parent)?]))
+        } else {
+            (Some(number(&attr(&p.join("diskseq"))?, "diskseq")?), relatives(&p.join("slaves"))?)
+        };
+        let read_only = super::flag(&p, "ro")?;
+        let holders = relatives(&p.join("holders"))?;
+        if at(&entry.path())? != dev || g.insert(dev, Node {
+            name, backing, holders, partition, generation, read_only,
+        }).is_some() {
+            return Err(invalid("unstable or duplicate block device"));
+        }
+    }
+    for (dev, node) in &g {
+        for b in &node.backing {
+            let parent = g.get(b).ok_or_else(|| invalid("missing backing device"))?;
+            if (node.partition && parent.partition) ||
+               (!node.partition && !parent.holders.contains(dev)) {
+                return Err(invalid("inconsistent backing link"));
+            }
+        }
+        for h in &node.holders {
+            if !g.get(h).is_some_and(|holder| holder.backing.contains(dev)) {
+                return Err(invalid("inconsistent holder link"));
+            }
+        }
+    }
+    Ok(g)
+}
+
+fn mark(g: &Graph, findings: &mut Findings, first: Id, why: &'static str) {
+    let mut pending = vec![first];
+    while let Some(dev) = pending.pop() {
+        if findings.entry(dev).or_default().insert(why) {
+            pending.extend(g[&dev].backing.iter().copied());
+        }
+    }
+}
+
+fn classify(g: &Graph, mounts: &str) -> io::Result<(Findings, bool, bool)> {
+    let mut findings = Findings::new();
+    let mut root_seen = false;
+    let mut root_block_seen = false;
+    let mut unresolved_block_mount = false;
+    for line in mounts.lines() {
+        let (pre, post) = line.split_once(" - ").ok_or_else(|| invalid("mountinfo separator"))?;
+        let fields: Vec<_> = pre.split_ascii_whitespace().collect();
+        let fs: Vec<_> = post.split_ascii_whitespace().collect();
+        if fields.len() < 6 || fs.len() != 3 {
+            return Err(invalid("mountinfo fields"));
+        }
+        let dev = id(fields[2])?;
+        let target = fields[4];
+        let root = target == "/";
+        root_seen |= root;
+        root_block_seen |= root && g.contains_key(&dev);
+        // Multi-device Btrfs may have an anonymous device number and arbitrary
+        // other members. The read-only report never guesses those members.
+        unresolved_block_mount |= fs[0] == "btrfs" ||
+            (!g.contains_key(&dev) && (dev.0 != 0 || fs[1].starts_with("/dev/")));
+        if g.contains_key(&dev) {
+            let why = match target {
+                "/" => "mounted_root_backing",
+                "/boot" | "/boot/efi" | "/efi" => "mounted_boot_path_backing",
+                _ => "mounted_backing",
+            };
+            mark(g, &mut findings, dev, why);
+        }
+    }
+    if !root_seen { return Err(invalid("mountinfo has no root")); }
+    for (dev, node) in g {
+        if !node.holders.is_empty() { mark(g, &mut findings, *dev, "active_holder_backing"); }
+        if node.read_only { mark(g, &mut findings, *dev, "kernel_read_only"); }
+    }
+    Ok((findings, root_block_seen, unresolved_block_mount))
+}
+
+pub fn run(out: &mut impl Write) -> io::Result<()> {
+    let sys = Path::new("/sys/class/block");
+    let proc = "/proc/self/mountinfo";
+    let mounts = fs::read_to_string(proc)?;
+    let g = graph(sys)?;
+    let (found, root_block, unresolved) = classify(&g, &mounts)?;
+    if mounts != fs::read_to_string(proc)? || g != graph(sys)? || mounts != fs::read_to_string(proc)? {
+        return Err(invalid("block topology or mounts changed during scan"));
+    }
+    // No firmware provenance, storage signature scan, namespace exclusivity
+    // or destructive worker yet. Even an unmarked disk is unassessed.
+    write!(out, "{{\"schema\":1,\"read_only_api\":true,\"mutations_authorized\":false,\"boot_media_verified\":false,\"mounted_root_block_observed\":{root_block},\"unresolved_block_mount\":{unresolved},\"devices\":[")?;
+    for (index, (dev, node)) in g.iter().filter(|(_, n)| !n.partition).enumerate() {
+        if index > 0 { write!(out, ",")?; }
+        write!(out, "{{\"name\":")?;
+        json_string(out, &node.name)?;
+        write!(out, ",\"major\":{},\"minor\":{},\"diskseq\":{},\"status\":\"{}\",\"reasons\":[",
+            dev.0, dev.1, node.generation.ok_or_else(|| invalid("diskseq"))?,
+            if found.contains_key(dev) { "protected" } else { "unassessed" })?;
+        for (i, reason) in found.get(dev).into_iter().flatten().enumerate() {
+            if i > 0 { write!(out, ",")?; }
+            json_string(out, reason)?;
+        }
+        write!(out, "]}}")?;
+    }
+    writeln!(out, "]}}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn node(name: &str, backing: &[Id], holders: &[Id], partition: bool) -> Node {
+        Node { name: name.into(), backing: backing.iter().copied().collect(),
+            holders: holders.iter().copied().collect(), partition,
+            generation: (!partition).then_some(1), read_only: false }
+    }
+
+    #[test]
+    fn follows_partition_md_and_dm_backing_without_tainting_another_disk() {
+        let (boot, esp, a, ap, b, md, dm, spare) =
+            ((8,0), (8,1), (8,16), (8,17), (8,32), (9,0), (253,0), (8,48));
+        let g = Graph::from([
+            (boot, node("sda", &[], &[], false)), (esp, node("sda1", &[boot], &[], true)),
+            (a, node("sdb", &[], &[], false)), (ap, node("sdb1", &[a], &[md], true)),
+            (b, node("sdc", &[], &[md], false)), (md, node("md0", &[ap,b], &[dm], false)),
+            (dm, node("dm-0", &[md], &[], false)), (spare, node("sdd", &[], &[], false)),
+        ]);
+        let (f, root, uncertain) = classify(&g,
+            "1 0 253:0 / / ro - ext4 /dev/dm-0 ro\n2 1 8:1 / /boot/efi rw - vfat /dev/sda1 rw").unwrap();
+        assert!(root && !uncertain);
+        for d in [a,b,md,dm] { assert!(f[&d].contains("mounted_root_backing")); }
+        assert!(f[&boot].contains("mounted_boot_path_backing"));
+        assert!(!f.contains_key(&spare));
+    }
+
+    #[test]
+    fn anonymous_root_unknown_block_and_btrfs_are_not_resolved_by_guessing() {
+        let g = Graph::new();
+        let root = "1 0 0:1 / / rw - tmpfs rootfs rw";
+        assert!(!classify(&g, root).unwrap().1);
+        for mount in [
+            "2 1 8:7 / /other rw - ext4 /dev/sda7 rw",
+            "2 1 0:3 / /other rw - btrfs /dev/multi rw",
+        ] { assert!(classify(&g, &format!("{root}\n{mount}")).unwrap().2); }
+        assert!(classify(&g, "").is_err());
+        assert!(classify(&g, "1 0 0:1 / / rw - broken").is_err());
+    }
+}

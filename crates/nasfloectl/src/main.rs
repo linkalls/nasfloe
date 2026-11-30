@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+mod protection;
+
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -123,12 +125,18 @@ fn render(out: &mut impl Write, devices: &[Device]) -> io::Result<()> {
 }
 
 fn main() {
-    if std::env::args_os().skip(1).collect::<Vec<_>>() != ["disks", "--json"] {
-        eprintln!("Usage: nasfloectl disks --json");
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let mut out = io::stdout().lock();
+    let result = if args == ["disks", "--json"] {
+        inventory(Path::new("/sys/block")).and_then(|d| render(&mut out, &d))
+    } else if args == ["protection", "--json"] {
+        protection::run(&mut out)
+    } else {
+        eprintln!("Usage: nasfloectl <disks|protection> --json");
         std::process::exit(2);
-    }
-    if let Err(e) = inventory(Path::new("/sys/block")).and_then(|d| render(&mut io::stdout().lock(), &d)) {
-        eprintln!("Disk inventory unavailable: {e}");
+    };
+    if let Err(e) = result {
+        eprintln!("Disk report unavailable: {e}");
         std::process::exit(1);
     }
 }

@@ -2,6 +2,7 @@
 """Run a disposable two-boot RAID1 check; never accepts host disk arguments."""
 import argparse
 import gzip
+import json
 import os
 import re
 import selectors
@@ -91,6 +92,18 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         "recover of RAID array md127", "md127: recover done", "NASFLOE_FS_READONLY_CHECK_OK",
     )):
         raise RuntimeError(f"no resumed rebuild or clean filesystem check: see {logs}")
+    reports = [line.split(" ", 4) for line in log.splitlines()
+               if line.startswith("NASFLOE_MOUNTED_MD ")]
+    if len(reports) != 1:
+        raise RuntimeError(f"expected one protection report for mounted RAID: {logs}")
+    _, b, c, md, report = reports[0]
+    status = json.loads(report)
+    devices = {d["name"]: d for d in status["devices"]}
+    if (status["mutations_authorized"] is not False or status["boot_media_verified"] is not False
+            or not all(devices[n]["status"] == "protected"
+                       and "mounted_backing" in devices[n]["reasons"] for n in (b, c, md))
+            or not all("active_holder_backing" in devices[n]["reasons"] for n in (b, c))):
+        raise RuntimeError(f"mounted RAID or its backing disks are not marked protected: {logs}")
     for line in log.splitlines():
         if line.startswith("NASFLOE_MEM "):
             print(phase, line)

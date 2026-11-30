@@ -71,6 +71,17 @@ def main() -> None:
             or {d["serial"]: d["capacity_bytes"] for d in found} != expected
             or not all(d["kernel_read_only"] and not d["holders"] for d in found)):
         raise SystemExit(f"unexpected disk inventory: {dest}")
+    reports = [json.loads(line.removeprefix("NASFLOE_PROTECTION "))
+               for line in log.splitlines() if line.startswith("NASFLOE_PROTECTION ")]
+    if len(reports) != 1:
+        raise SystemExit(f"expected one protection report: {dest}")
+    report = reports[0]
+    observed = {d["name"]: d for d in report["devices"]}
+    if (report["mutations_authorized"] is not False or report["boot_media_verified"] is not False
+            or report["mounted_root_block_observed"] is not False
+            or not all(observed[d["name"]]["status"] == "protected"
+                       and observed[d["name"]]["reasons"] == ["kernel_read_only"] for d in found)):
+        raise SystemExit(f"unexpected disk protection: {dest}")
     for line in log.splitlines():
         if line.startswith("NASFLOE_BOOT_MEM"):
             print(line)

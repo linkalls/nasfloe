@@ -120,6 +120,8 @@ else
   hash=$(sha256sum /testmnt/payload | cut -d' ' -f1)
 fi
 [ "$(cat /testmnt/after-failure)" = degraded-write ]
+out=$(nasfloectl protection --json)
+printf 'NASFLOE_MOUNTED_MD %s %s %s %s\n' "${b##*/}" "${c##*/}" "${md##*/}" "$out"
 umount /testmnt
 if [ "$phase" = recover ]; then
   e2fsck -fn "$md"

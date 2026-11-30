@@ -33,3 +33,28 @@ a guarantee that the disk has stayed present or that it is safe to use.
 An absent holder, a writable flag, and an absent WWID are never clearance to
 format a disk. The installer and future privileged worker must make their own
 positive checks and reject ambiguous storage layouts.
+
+### Read-only disk protection report
+
+`nasfloectl protection --json` reports the whole block devices this process can
+observe. A mounted partition protects its parent disk. For a mounted Linux MD
+or device-mapper volume, the report follows kernel backing links and protects
+those members as well. It labels mounted root and standard boot mount paths
+separately, flags read-only devices, and never labels an unmarked disk "safe".
+Broken topology, malformed mount data and detected changes fail the report.
+Known ambiguous mounts (including Btrfs) are flagged rather than guessed.
+
+Neither an observed root block device nor an observed `/boot/efi` mount proves
+which disk firmware booted. This build still boots into RAM and does not
+provision trusted boot-media provenance. The report also sees only its own
+mount namespace and does not probe all storage signatures or swap. Every
+successful JSON report has `boot_media_verified: false` and
+`mutations_authorized: false`. A future privileged component must make
+independent checks and revalidate identity and state while taking exclusive
+control. Do not use this report as permission to perform disk writes.
+
+The QEMU stock boot test checks read-only virtual disks, an unverified
+initramfs boot source, and unchanged disk hashes. The RAID fixture checks a
+mounted Linux MD array and both of its actual backing disks. Partition and
+device-mapper propagation are tested using synthetic topology; there is no
+device-mapper driver in the current development image.
