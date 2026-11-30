@@ -95,3 +95,7 @@ inputs without applying them. The OS still cannot apply or roll back updates.
 
 The [A/B boot fixture](ab-fixture.md) boots B if GRUB cannot load A. It does
 not implement signed installation, trial boots or rollback after a kernel hang.
+
+The same fixture verifies that a separate ext4 state partition keeps a
+settings file across a slot change. It does not yet persist stock OS
+settings or migrate schemas.

@@ -5,6 +5,7 @@ set -eu
 top=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 images="$top/out/images"
 board="$top/buildroot-external/board/qemu-x86_64"
+"$top/scripts/build-image.sh" host-e2fsprogs
 export PATH="$top/out/host/bin:$top/out/host/sbin:$PATH"
 tmp=$(mktemp -d "$images/.nasfloe-ab.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM

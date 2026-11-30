@@ -14,6 +14,7 @@ from qemu_uefi import checksum, verify_disk_boot
 
 A = uuid.UUID("5abd76c7-31a3-4391-ba23-571b1eb56c01")
 B = uuid.UUID("aedff51d-4ffe-4d6d-b90b-dc363b975b21")
+STATE = uuid.UUID("8b947228-cae0-452a-8824-fa3f252e51d5")
 SECTOR = 512
 
 
@@ -50,12 +51,12 @@ def slot_offsets(file: Path) -> dict[uuid.UUID, int]:
         if not first <= start <= end <= last or any(start <= b and a <= end for a, b in occupied):
             raise ValueError("invalid partition extent")
         occupied.append((start, end))
-        if name in (A, B):
+        if name in (A, B, STATE):
             if name in slots or end - start + 1 != 16 * 1024**2 // SECTOR:
                 raise ValueError("unexpected test slot")
             slots[name] = start * SECTOR
-    if set(slots) != {A, B}:
-        raise ValueError("fixture must have exactly two named slots")
+    if set(slots) != {A, B, STATE}:
+        raise ValueError("fixture must have separate A, B and state partitions")
     return slots
 
 
