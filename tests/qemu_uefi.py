@@ -34,7 +34,8 @@ def main() -> None:
 def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
                      ovmf_vars: Path, label: str = "uefi",
                      expected: tuple[bytes, ...] = (), forbidden: tuple[bytes, ...] = (),
-                     init_marker: bytes = b"Run /init as init process") -> None:
+                     init_marker: bytes = b"Run /init as init process", *,
+                     usb: bool = False, companion: Path | None = None) -> None:
     if "," in str(ovmf_code.resolve()):
         raise ValueError("OVMF code path cannot contain a comma")
     with tempfile.TemporaryDirectory(prefix="nasfloe-uefi-", dir="/tmp") as scratch:
@@ -48,10 +49,19 @@ def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
             "-nic", "none", "-no-reboot",
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code.resolve()}",
             "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
-            "-device", "ich9-ahci,id=sata",
             "-drive", f"if=none,id=bootdisk,format=raw,file={mock_disk}",
-            "-device", "ide-hd,drive=bootdisk,bus=sata.0,bootindex=1",
         ]
+        if usb:
+            command += ["-device", "qemu-xhci,id=xhci",
+                        "-device", "usb-storage,bus=xhci.0,drive=bootdisk,bootindex=1"]
+        else:
+            command += ["-device", "ich9-ahci,id=sata",
+                        "-device", "ide-hd,drive=bootdisk,bus=sata.0,bootindex=1"]
+        if companion is not None:
+            other = Path(scratch) / "companion.img"
+            shutil.copyfile(companion, other)
+            command += ["-drive", f"if=none,id=companion,format=raw,file={other},readonly=on",
+                        "-device", "virtio-blk-pci,drive=companion"]
         log = bytearray()
         passed = False
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -87,6 +97,8 @@ def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
             proc.stdout.close()
         if checksum(mock_disk) != checksum(disk_image):
             raise SystemExit("UEFI boot changed the disk image")
+        if companion is not None and checksum(other) != checksum(companion):
+            raise SystemExit("UEFI boot changed the companion disk image")
     path = IMAGE_DIR.parent / "test-logs" / f"{label}-{ram}MiB.log"
     path.parent.mkdir(exist_ok=True)
     path.write_bytes(log)

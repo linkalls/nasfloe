@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
@@ -17,6 +18,7 @@ from qemu_uefi import verify_disk_boot
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ram", type=int, choices=(256, 512), default=256)
+    parser.add_argument("--loader", choices=("sata", "usb", "usb-duplicate"))
     parser.add_argument("--ovmf-code", type=Path, required=True)
     parser.add_argument("--ovmf-vars", type=Path, required=True)
     args = parser.parse_args()
@@ -41,8 +43,9 @@ def main() -> None:
         config = tmp / "grub.cfg"
         original = (board / "grub-uefi.cfg").read_text()
         assert original.count("nasfloe_boot=uefi-disk") == 1
+        handoff = f" nasfloe_test_bli={args.loader}" if args.loader else ""
         config.write_text(original.replace(
-            "nasfloe_boot=uefi-disk", "nasfloe_boot=uefi-disk rdinit=/nasfloe-test/firmware",
+            "nasfloe_boot=uefi-disk", "nasfloe_boot=uefi-disk rdinit=/nasfloe-test/firmware" + handoff,
         ))
         subprocess.run([host / "grub-script-check", config], check=True, timeout=10)
         # This disposable fixture uses the versioned genimage layout, whose
@@ -50,12 +53,22 @@ def main() -> None:
         for src, dest in ((initrd, "::/rootfs.cpio.gz"), (config, "::/EFI/BOOT/grub.cfg")):
             subprocess.run([host / "mcopy", "-o", "-i", f"{disk}@@1048576", src, dest],
                            check=True, timeout=15)
-        label = "firmware-boot"
+        if args.loader:
+            grub = IMAGE_DIR.parent / "build/grub2-2.12/build-x86_64-efi/grub-core"
+            efi = tmp / "BOOTX64.EFI"
+            subprocess.run([host / "grub-mkimage", "-d", grub, "-O", "x86_64-efi",
+                            "-o", efi, "-p", "/EFI/BOOT", "boot", "linux", "fat",
+                            "part_gpt", "bli", "normal", "serial"], check=True, timeout=15)
+            subprocess.run([host / "mcopy", "-o", "-i", f"{disk}@@1048576",
+                            efi, "::/EFI/BOOT/BOOTX64.EFI"], check=True, timeout=15)
+        label = "firmware-boot" + (f"-{args.loader}" if args.loader else "")
         stages = ("UNMOUNTED", "MOUNTED")
         prefixes = tuple(f"NASFLOE_FIRMWARE_{stage} " for stage in stages)
         verify_disk_boot(qemu, args.ram, disk, args.ovmf_code, args.ovmf_vars,
                          label=label, expected=tuple(map(str.encode, prefixes)),
-                         init_marker=b"Run /nasfloe-test/firmware as init process")
+                         init_marker=b"Run /nasfloe-test/firmware as init process",
+                         usb=args.loader in ("usb", "usb-duplicate"),
+                         companion=disk if args.loader == "usb-duplicate" else None)
         output = IMAGE_DIR.parent / "test-logs" / f"{label}-{args.ram}MiB.log"
         unmounted, mounted = (json.loads(re.findall(re.escape(prefix) + r"([^\r\n]+)",
                                                    output.read_text(errors="replace"))[0])
@@ -76,6 +89,24 @@ def main() -> None:
         else:
             assert mounted["status"] == "no_unique_gpt_hint"
             assert mounted["gpt_partition_hint"] is None
+        if args.loader:
+            trace = output.read_text(errors="replace")
+            # GRUB emits a string using boot-service+runtime flags and no NV bit.
+            values = re.findall(r"NASFLOE_BLI_VAR ([a-f0-9]+)", trace)
+            assert len(values) == 1, f"no unique loader variable in {output}"
+            raw = bytes.fromhex(values[0])
+            esp = uuid.UUID("39175c7f-ba95-448f-af96-45ab79699f11")
+            assert raw[:4] == b"\x06\0\0\0"
+            assert len(raw) == 78 and raw[-2:] == b"\0\0"
+            assert uuid.UUID(raw[4:-2].decode("utf-16-le")) == esp
+            matches = [(name, bus) for name, bus, value in re.findall(
+                r"NASFLOE_BLI_GPT (\w+) (\w+) ([a-f0-9]+)", trace) if value == esp.bytes_le.hex()]
+            expected_buses = {"sata": ["sata"], "usb": ["usb"],
+                              "usb-duplicate": ["usb", "virtio"]}[args.loader]
+            assert sorted(bus for _, bus in matches) == expected_buses
+            assert len({name for name, _ in matches}) == len(matches)
+            unique_parent = matches[0][0] if len(matches) == 1 else None
+            print(f"LOADER FIXTURE PASS {args.loader} matches={matches} unique_parent={unique_parent}")
         print(f"FIRMWARE OBSERVATION PASS ram={args.ram}MiB {json.dumps(mounted)}")
 
 

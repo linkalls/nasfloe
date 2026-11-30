@@ -86,3 +86,28 @@ partition. The test checks the unavailable state before a read-only
 efivarfs mount, checks the observed entry afterward, and verifies the
 virtual disk is unchanged. The GPT decoding path is covered by Rust test
 vectors, not verified on physical firmware.
+
+### GRUB handoff and virtual USB
+
+The optional `--loader sata`, `--loader usb`, and
+`--loader usb-duplicate` test modes embed GRUB 2.12's
+[`bli` module](https://www.gnu.org/software/grub/manual/grub/html_node/bli_005fmodule.html)
+in a private fixture image only. The stock EFI image is unchanged.
+The fixture reads `LoaderDevicePartUUID` from a read-only efivarfs mount
+and compares the UTF-16LE value with the GPT entry on the intended EFI
+system partition. USB mode boots through a virtual XHCI mass-storage
+device; there is no QEMU kernel injection. The duplicate mode attaches
+a second copy through VirtIO. Both parents have the same partition GUID:
+the fixture deliberately reports no unique match. Both image hashes must
+remain unchanged.
+
+The test knows the exact layout, sector size and expected inventory of its
+disposable images. A physical installer cannot make those assumptions.
+The variable is a separate clue from `BootCurrent`, not authenticated proof
+and never permission to write. Production Linux-side matching, a
+local keyboard/display path, and physical USB installation remain open.
+
+```sh
+python3 tests/qemu_firmware.py --ram 256 --loader usb-duplicate \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
