@@ -1,0 +1,1 @@
+# Keep Buildroot itself unmodified.
