@@ -46,42 +46,54 @@ def bounded(path, limit):
     return data
 
 
-def verify(args):
-    if not re.fullmatch(BOARD, args.board) or not re.fullmatch(COUNTER, args.current):
+def verify_manifest(manifest, signature, public_key, expected_board, current_release):
+    if not re.fullmatch(BOARD, expected_board) or not re.fullmatch(COUNTER, current_release):
         raise ValueError("invalid local board or release")
-    manifest = bounded(args.manifest, 512)
-    key = Ed25519PublicKey.from_public_bytes(bounded(args.public_key, 32))
+    if len(manifest) > 512 or len(signature) > 64 or len(public_key) > 32:
+        raise ValueError("input exceeds size limit")
+    key = Ed25519PublicKey.from_public_bytes(public_key)
     try:
-        key.verify(bounded(args.signature, 64), manifest)
+        key.verify(signature, manifest)
     except InvalidSignature:
         raise ValueError("invalid signature") from None
     fields = MANIFEST.fullmatch(manifest.decode("ascii"))
     if fields is None:
         raise ValueError("invalid manifest")
     board, release, size_text, expected = fields.groups()
-    if board != args.board:
+    if board != expected_board:
         raise ValueError("board mismatch")
-    if int(release) <= int(args.current):
+    if int(release) <= int(current_release):
         raise ValueError("release must increase")
     size = int(size_text)
     if not 0 < size <= MAX_IMAGE:
         raise ValueError("invalid image size")
+    return size, expected
+
+
+def verify_contents(stream, size, expected):
     digest = hashlib.sha256()
-    with regular(args.image) as stream:
-        if os.fstat(stream.fileno()).st_size != size:
-            raise ValueError("image size mismatch")
-        remaining = size
-        while remaining:
-            chunk = stream.read(min(remaining, 1024**2))
-            if not chunk:
-                raise ValueError("truncated image")
-            digest.update(chunk)
-            remaining -= len(chunk)
-        if stream.read(1):
-            raise ValueError("trailing image data")
+    remaining = size
+    while remaining:
+        chunk = stream.read(min(remaining, 1024**2))
+        if not chunk:
+            raise ValueError("truncated image")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if stream.read(1):
+        raise ValueError("trailing image data")
     if digest.hexdigest() != expected:
         raise ValueError("digest mismatch")
 
+
+def verify(args):
+    size, expected = verify_manifest(
+        bounded(args.manifest, 512), bounded(args.signature, 64),
+        bounded(args.public_key, 32), args.board, args.current,
+    )
+    with regular(args.image) as stream:
+        if os.fstat(stream.fileno()).st_size != size:
+            raise ValueError("image size mismatch")
+        verify_contents(stream, size, expected)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

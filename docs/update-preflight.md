@@ -42,3 +42,26 @@ User data and settings need separate treatment. Tests for lost power, failed
 boot, repeated rollback, and settings compatibility remain prerequisites
 for shipping updates. There are no shipped certificates, signed release
 bundles, update partitions, boot counters, or OS update commands today.
+
+## Signed staging in a disposable QEMU image
+
+```sh
+sh scripts/build-ab-fixture.sh
+python3 -B tests/qemu_ab_signed_stage.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+This integration test makes a 16 MiB replacement slot carrying a distinct
+boot marker and signs a development manifest with an ephemeral test key.
+An untrusted signer, different board, replayed release or altered payload
+must leave the complete temporary disk unchanged. A verified update writes
+only B, using the same immutable byte string verified in the host process.
+A checksum across the whole modified image proves that A, the EFI system
+partition, GPT and state volume were not changed. QEMU first boots A, then
+boots the staged B after the harness makes A unreadable in the temporary copy.
+
+This test has no device-write path and does not stage updates from Nasfloe
+itself. It does not persist release counters, confirm a healthy new boot,
+verify authenticity at boot time, or integrate RAUC. The trial-crash test
+is separate and forces a reset from the host. Do not use the test manifest
+or test keys as a production update format.

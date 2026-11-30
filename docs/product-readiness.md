@@ -101,3 +101,8 @@ following two boots select A; boot-good promotion is not implemented.
 The same fixture verifies that a separate ext4 state partition keeps a
 settings file across a slot change. It does not yet persist stock OS
 settings or migrate schemas.
+
+Signed staging to inactive B is now exercised on a temporary host image.
+The verifier rejects invalid inputs without changing that image, and the
+staged payload boots through UEFI. This does not expose or enable an in-OS
+update command.
