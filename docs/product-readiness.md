@@ -5,7 +5,7 @@ data on it or install it on a production machine. A RAID mirror is not a backup.
 
 | Gate | Required evidence |
 | --- | --- |
-| Install and boot | Reproducible UEFI image, two physical x86-64 systems booted from different media, verified install and reboot. Cancelling install leaves existing data untouched. |
+| Install and boot | Reproducible UEFI image, standalone USB installer, two physical x86-64 systems booted from different media, verified install and reboot. Cancelling install leaves existing data untouched. |
 | Disk safety | Startup-disk and mounted-device protection across partitions, MD and device mapper; fail-closed errors for unidentifiable devices; explicit destructive confirmation; identity and state revalidated at execution. |
 | RAID and data integrity | Create/import/replace RAID1, forced interruption during resync, degraded boot and data checksums after repair. Test with virtual fixtures first and expendable disks only after approval. |
 | Share files | Default-deny, per-user SMB3 access; read, write and rename from two clients; permission isolation and persistence after reboot, no accidental anonymous access. |
@@ -79,3 +79,14 @@ See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#m
 
 The [independent-disk recovery test](backup-validation.md) restores fixture files
 without the source RAID members, but is not a product backup feature.
+
+### Clean-install smoke test
+
+The [clean-install fixture](installer-validation.md) writes only to a blank,
+same-size disposable disk and checks that it boots separately through UEFI.
+No physical installer or persistent settings are available yet.
+
+### Update signature preflight
+
+The [host-side update preflight](update-preflight.md) verifies development
+inputs without applying them. The OS still cannot apply or roll back updates.

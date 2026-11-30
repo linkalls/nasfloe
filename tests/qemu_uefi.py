@@ -28,18 +28,23 @@ def main() -> None:
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if not qemu or not all(p.is_file() for p in (disk_image, args.ovmf_code, args.ovmf_vars)):
         cli.error("need QEMU, built disk image, and the OVMF code/vars files")
-    if "," in str(args.ovmf_code.resolve()):
-        cli.error("OVMF code path cannot contain a comma")
+    verify_disk_boot(qemu, args.ram, disk_image, args.ovmf_code, args.ovmf_vars)
+
+
+def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
+                     ovmf_vars: Path, label: str = "uefi") -> None:
+    if "," in str(ovmf_code.resolve()):
+        raise ValueError("OVMF code path cannot contain a comma")
     with tempfile.TemporaryDirectory(prefix="nasfloe-uefi-", dir="/tmp") as scratch:
         variables = Path(scratch) / "vars.fd"
         mock_disk = Path(scratch) / "boot.img"
-        shutil.copyfile(args.ovmf_vars, variables)
+        shutil.copyfile(ovmf_vars, variables)
         shutil.copyfile(disk_image, mock_disk)
         command = [
-            qemu, "-machine", "q35,accel=tcg", "-m", str(args.ram), "-smp", "2",
+            qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
             "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
             "-nic", "none", "-no-reboot",
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={args.ovmf_code.resolve()}",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code.resolve()}",
             "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
             "-device", "ich9-ahci,id=sata",
             "-drive", f"if=none,id=bootdisk,format=raw,file={mock_disk}",
@@ -78,12 +83,12 @@ def main() -> None:
             proc.stdout.close()
         if checksum(mock_disk) != checksum(disk_image):
             raise SystemExit("UEFI boot changed the disk image")
-    path = IMAGE_DIR.parent / "test-logs" / f"uefi-{args.ram}MiB.log"
+    path = IMAGE_DIR.parent / "test-logs" / f"{label}-{ram}MiB.log"
     path.parent.mkdir(exist_ok=True)
     path.write_bytes(log)
     if not passed:
         raise SystemExit(f"UEFI disk boot not verified: {path}")
-    print(f"UEFI DISK BOOT PASS ram={args.ram}MiB")
+    print(f"UEFI DISK BOOT PASS ram={ram}MiB")
 
 
 if __name__ == "__main__":

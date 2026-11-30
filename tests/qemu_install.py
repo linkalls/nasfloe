@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Test clean image installation on disposable QEMU disk files only."""
+import argparse
+import gzip
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
+from qemu_uefi import checksum, verify_disk_boot
+
+
+def installer_boot(qemu: str, ram: int, initramfs: Path, mode: str,
+                   disks: dict[str, Path], blank: bytes, media: bytes,
+                   size: int, code: Path, variables: Path) -> None:
+    cmd = [
+        qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
+        "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
+        "-nic", "none", "-no-reboot",
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
+        "-kernel", str(IMAGE_DIR / "bzImage"),
+        "-initrd", str(initramfs), "-append",
+        f"console=ttyS0 rdinit=/nasfloe-test/init nf_install={mode} "
+        f"nf_zero={blank.hex()} nf_media={media.hex()} nf_sectors={size // 512}",
+    ]
+    for role, path in disks.items():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            raise RuntimeError("invalid disposable disk fixture")
+        opts = ",readonly=on" if role == "media" else ",cache=directsync"
+        cmd += ["-drive", f"if=none,id={role},file={path},format=raw{opts}",
+                "-device", f"virtio-blk-pci,drive={role},serial=nf-install-{role}"]
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=150)
+    markers = {"cancel": "NASFLOE_INSTALL_CANCELLED", "occupied": "NASFLOE_INSTALL_OCCUPIED_REJECTED",
+               "approve": "NASFLOE_INSTALL_COPIED"}
+    log = r.stdout.decode("utf-8", errors="replace")
+    dest = IMAGE_DIR.parent / "test-logs" / f"install-{ram}MiB-{mode}.log"
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text(log)
+    found = [s for s in log.splitlines() if s.startswith("NASFLOE_INSTALL_")]
+    if r.returncode or found != [markers[mode]]:
+        raise RuntimeError(f"installer {mode} stage failed: {dest}")
+
+
+def main() -> None:
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--ram", type=int, choices=(256, 512), default=256)
+    cli.add_argument("--ovmf-code", required=True, type=Path)
+    cli.add_argument("--ovmf-vars", required=True, type=Path)
+    args = cli.parse_args()
+    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
+    rootfs = IMAGE_DIR / "rootfs.cpio.gz"
+    image = IMAGE_DIR / "nasfloe-x86_64-uefi.img"
+    if not qemu or not all(p.is_file() for p in (
+            rootfs, image, IMAGE_DIR / "bzImage", args.ovmf_code, args.ovmf_vars)):
+        cli.error("need QEMU, both development images, and the OVMF code/vars files")
+    code = args.ovmf_code.resolve()
+    if "," in str(code):
+        cli.error("OVMF code path cannot contain a comma")
+    overlay = b"".join((
+        newc_entry("nasfloe-test", b"", 0o40755, 1),
+        newc_entry("nasfloe-test/init", (ROOT / "tests/guest-install.sh").read_bytes(), 0o100755, 2),
+        newc_entry("TRAILER!!!", b"", 0, 3),
+    ))
+    with tempfile.TemporaryDirectory(prefix="nasfloe-install-", dir="/tmp") as scratch:
+        tmp = Path(scratch)
+        initramfs = tmp / "test-initramfs.gz"
+        with initramfs.open("xb") as f, rootfs.open("rb") as source:
+            shutil.copyfileobj(source, f)
+            f.write(gzip.compress(overlay, mtime=0))
+        media = tmp / "source.img"
+        shutil.copyfile(image, media)
+        size = media.stat().st_size
+        if size == 0 or size % 512:
+            raise RuntimeError("invalid source disk length")
+        staged = checksum(media)
+        guard, pristine, occupied = (tmp / f"{name}.img"
+                                     for name in ("guard", "fresh", "occupied"))
+        for file, marker in ((guard, b"never change"), (pristine, b""), (occupied, b"retain data")):
+            with file.open("xb") as f:
+                f.truncate(size)
+                f.seek(size - 4096)  # Test that a partitionless disk is not assumed blank.
+                f.write(marker)
+        guard_sha, empty_sha, occupied_sha = map(checksum, (guard, pristine, occupied))
+        for mode, target, expected in (
+                ("cancel", pristine, empty_sha), ("occupied", occupied, occupied_sha),
+                ("approve", pristine, staged)):
+            variables = tmp / f"vars-{mode}.fd"
+            shutil.copyfile(args.ovmf_vars, variables)
+            installer_boot(qemu, args.ram, initramfs, mode,
+                           {"media": media, "target": target, "preserve": guard},
+                           empty_sha, staged, size, code, variables)
+            if (checksum(target) != expected or checksum(media) != staged
+                    or checksum(guard) != guard_sha):
+                raise RuntimeError(f"unexpected disk writes in stage {mode}")
+        verify_disk_boot(qemu, args.ram, pristine, args.ovmf_code, args.ovmf_vars,
+                         label="install-target-uefi")
+        print(f"CLEAN INSTALL FIXTURE PASS ram={args.ram}MiB image_sha256={staged.hex()}")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,7 +9,7 @@
 [Quick start](#quick-start) · [What's working](#whats-working) · [Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md) · [Release gates](docs/product-readiness.md)
 
 > [!WARNING]
-> **Development preview.** Try it in QEMU with disposable disks. There is no installer, persistent appliance setup, or authenticated file sharing yet. Do not use it for important data.
+> **Development preview.** Try it in QEMU with disposable disks. There is no user-facing installer, persistent appliance setup, or authenticated file sharing yet. Do not use it for important data.
 
 ## What's working
 
@@ -23,6 +23,8 @@
 The [backup recovery fixture](docs/backup-validation.md) tests file recovery without the original array. It is not a production backup feature.
 
 These are virtual-machine results, not hardware or production guarantees. The RAM measurement is run-specific, not an idle-footprint claim. See the [boot measurements](docs/first-validation.md), [UEFI matrix](docs/uefi-validation.md), and [RAID1 interruption test](docs/raid1-interruption.md).
+
+The [clean-install fixture](docs/installer-validation.md) checks cancellation, rejects a nonempty target, and boots the resulting virtual disk on its own. It is not a physical installer.
 
 ## Quick start
 
