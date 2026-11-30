@@ -23,7 +23,7 @@ def wait_for(predicate, message, timeout=45):
         time.sleep(0.1)
 
 
-def exercise(child, scratch, logs, stem, trace):
+def exercise(child, scratch, logs, stem, trace, duplicate):
     with selectors.DefaultSelector() as sel:
         sel.register(child.stdout, selectors.EVENT_READ)
         pending = bytearray()
@@ -88,13 +88,40 @@ def exercise(child, scratch, logs, stem, trace):
         time.sleep(0.5)
         assert scanned not in trace(), "nonempty line triggered scan"
         assert pixels("ignored-key") == before
-        key("ret")
-        wait_for(lambda: trace().count(scanned) == 1, "USB Enter did not trigger scan", 5)
+        loader = "Loader partition ID: 39175c7f-ba95-448f-af96-45ab79699f11"
+        unverified = "Boot disk not verified. Partition IDs can be duplicated."
+        retry = "Disk protection scan unavailable or changed. Press Enter to retry."
+        source = r"^sda +65  Protected: partitions$"
+        companion = r"^vda +65  Protected: partitions$" if duplicate else r"^vda +32  Unassessed$"
+
+        def scan():
+            before_count = trace().count(scanned)
+            key("ret")
+            wait_for(lambda: trace().count(scanned) == before_count + 1,
+                     "USB Enter did not trigger scan", 5)
+            report = trace().split(ready, 1)[1].split(scanned)[-2]
+            return report.decode(errors="replace").replace("\r", "")
+
+        def complete_scan():
+            # Kernel USB/storage discovery may race the first Enter. A scan
+            # must fail closed or give a read-only snapshot, never clearance.
+            for _ in range(12):
+                report = scan()
+                if retry in report:
+                    assert "Observed status" not in report
+                else:
+                    assert loader in report and unverified in report, report
+                    assert "Unassessed does not mean empty or safe to erase." in report
+                    if re.search(source, report, re.M) and re.search(companion, report, re.M):
+                        return
+                time.sleep(0.5)
+            raise RuntimeError("disk scan did not stabilize")
+
+        complete_scan()
         after = pixels("scanned")
         assert before[:2] == after[:2]
         assert before[2] != after[2], "scan did not change the graphical output"
-        key("ret")
-        wait_for(lambda: trace().count(scanned) == 2, "second USB Enter did not refresh", 5)
+        complete_scan()
         assert b"nasfloe login:" not in trace()
 
 
@@ -103,6 +130,7 @@ def main():
     cli.add_argument("--ovmf-code", required=True, type=Path)
     cli.add_argument("--ovmf-vars", required=True, type=Path)
     cli.add_argument("--ram", default=256, type=int, choices=(128, 256, 512))
+    cli.add_argument("--duplicate", action="store_true", help="attach a second image with the same GPT IDs")
     args = cli.parse_args()
     image = IMAGE_DIR / "nasfloe-x86_64-uefi-local-console.img"
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -112,15 +140,18 @@ def main():
         cli.error("OVMF code path cannot contain a comma")
     logs = IMAGE_DIR.parent / "test-logs"
     logs.mkdir(exist_ok=True)
-    stem = f"local-console-{args.ram}MiB"
+    stem = f"local-console-{args.ram}MiB" + ("-duplicate" if args.duplicate else "")
     with tempfile.TemporaryDirectory(prefix="nasfloe-local-console-", dir="/tmp") as scratch:
         tmp = Path(scratch)
         boot, data, vars_fd = (tmp / name for name in ("boot.img", "data.img", "vars.fd"))
         shutil.copyfile(image, boot)
         shutil.copyfile(args.ovmf_vars, vars_fd)
-        with data.open("xb") as sentinel:
-            sentinel.write(b"nasfloe unrelated virtual data")
-            sentinel.truncate(32 * 1024 * 1024)
+        if args.duplicate:
+            shutil.copyfile(image, data)
+        else:
+            with data.open("xb") as sentinel:
+                sentinel.write(b"nasfloe unrelated virtual data")
+                sentinel.truncate(32 * 1024 * 1024)
         before = {disk: checksum(disk) for disk in (boot, data)}
         serial = logs / f"{stem}.serial.log"
         serial.unlink(missing_ok=True)
@@ -140,7 +171,7 @@ def main():
         with (logs / f"{stem}.qemu.log").open("wb") as log:
             child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
             try:
-                exercise(child, tmp, logs, stem, lambda: serial.read_bytes() if serial.exists() else b"")
+                exercise(child, tmp, logs, stem, lambda: serial.read_bytes() if serial.exists() else b"", args.duplicate)
             finally:
                 if child.poll() is None:
                     child.terminate()

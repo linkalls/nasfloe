@@ -104,8 +104,9 @@ remain unchanged.
 The test knows the exact layout, sector size and expected inventory of its
 disposable images. A physical installer cannot make those assumptions.
 The variable is a separate clue from `BootCurrent`, not authenticated proof
-and never permission to write. Production Linux-side matching, a
-local keyboard/display path, and physical USB installation remain open.
+and never permission to write. Production Linux-side matching and physical
+USB installation remain open. The separate local console below shows this
+clue without binding it to a disk.
 
 ```sh
 python3 tests/qemu_firmware.py --ram 256 --loader usb-duplicate \
@@ -116,9 +117,21 @@ python3 tests/qemu_firmware.py --ram 256 --loader usb-duplicate \
 
 The opt-in x86-64 UEFI preview makes the first boot usable with a display
 and keyboard rather than a serial terminal. It starts a dedicated RAM-only
-session. Press **Enter** to list the first 12 observed whole devices and
-their capacities; press it again to refresh. It does not identify a safe
-install target, activate RAID, mount a data filesystem, start a network
+session. Press **Enter** to list up to ten observed whole devices, their
+capacities and protection status; press it again to refresh. Devices used
+by mounts, swap or holders, devices with partitions, and kernel read-only
+devices are marked protected. An unassessed device is not a safe target.
+If topology, mounts or swap change during the scan, the console asks for a
+retry instead of displaying a partial report. The preview uses the same
+observations as `nasfloectl protection --json`.
+
+The preview embeds GRUB BLI and reads the volatile loader partition ID
+from a read-only efivarfs mount. It displays the syntactically valid ID as
+a separate, unbound hint, never attaching a boot label to a disk or granting
+write permission. Both drives stay protected in the duplicate-GPT fixture
+(`--duplicate`), without picking either as the boot disk. The preview does
+not identify a safe install target, activate RAID, mount a data filesystem,
+start a network
 service, accept commands or provide a login. A device name and capacity
 are hints only. The development GRUB menu is editable and the image is
 not Secure Boot media; this is not a security boundary against someone

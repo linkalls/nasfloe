@@ -67,6 +67,11 @@ mounted Linux MD array and both of its actual backing disks. Partition and
 device-mapper propagation are tested using synthetic topology; there is no
 device-mapper driver in the current development image.
 
+The [UEFI console preview](installer-validation.md#read-only-local-console-preview)
+also shows these protections on a local display. It reports the loader
+partition UUID separately when available and does not infer which physical
+disk booted from it. The scan never opens or writes block devices.
+
 ### Read-only RAID1 status
 
 `nasfloectl raid --json` reports Linux MD arrays exposed through sysfs. For

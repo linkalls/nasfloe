@@ -80,6 +80,54 @@ fn gpt(data: &[u8]) -> io::Result<Option<Gpt>> {
     Ok(if !complex && hard_drive_count == 1 { hint } else { None })
 }
 
+const LOADER_ID: &str = "LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+
+// GRUB BLI's volatile variable is an unauthenticated diagnostic. This reader
+// does not match it to any physical or Linux device.
+pub fn loader_partition_hint() -> io::Result<String> {
+    let mut buffer = Vec::with_capacity(79);
+    File::open(Path::new("/sys/firmware/efi/efivars").join(LOADER_ID))?
+        .take(79).read_to_end(&mut buffer)?;
+    parse_loader_partition(&buffer)
+}
+
+fn parse_loader_partition(raw: &[u8]) -> io::Result<String> {
+    if raw.len() != 78 || raw[..4] != [6, 0, 0, 0] || raw[76..] != [0, 0] {
+        return Err(malformed());
+    }
+    let mut uuid = String::with_capacity(36);
+    for (i, unit) in raw[4..76].chunks_exact(2).enumerate() {
+        let c = unit[0];
+        if unit[1] != 0 || if matches!(i, 8 | 13 | 18 | 23) { c != b'-' }
+                          else { !c.is_ascii_hexdigit() } {
+            return Err(malformed());
+        }
+        uuid.push(c.to_ascii_lowercase() as char);
+    }
+    if !uuid.bytes().any(|x| x != b'-' && x != b'0') { return Err(malformed()); }
+    Ok(uuid)
+}
+
+#[cfg(test)]
+#[test]
+fn loader_partition_string_is_strict_and_bounded() {
+    let input = "39175C7F-BA95-448F-AF96-45AB79699F11";
+    let raw = [6, 0, 0, 0].into_iter()
+        .chain(input.encode_utf16().flat_map(u16::to_le_bytes))
+        .chain([0, 0]).collect::<Vec<_>>();
+    assert_eq!(parse_loader_partition(&raw).unwrap(), input.to_ascii_lowercase());
+    assert!(parse_loader_partition(&raw[..77]).is_err());
+    for (offset, value) in [(0, 7), (4, 27), (5, 1), (20, b'1'), (76, 1)] {
+        let mut bad = raw.clone();
+        bad[offset] = value;
+        assert!(parse_loader_partition(&bad).is_err());
+    }
+    let null = [6, 0, 0, 0].into_iter()
+        .chain("00000000-0000-0000-0000-000000000000".encode_utf16().flat_map(u16::to_le_bytes))
+        .chain([0, 0]).collect::<Vec<_>>();
+    assert!(parse_loader_partition(&null).is_err());
+}
+
 pub fn run(out: &mut impl Write) -> io::Result<()> {
     let firmware = Path::new("/sys/firmware/efi");
     let root = firmware.join("efivars");

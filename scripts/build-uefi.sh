@@ -20,6 +20,11 @@ install -m 0644 "$images/bzImage" "$images/rootfs.cpio.gz" "$tmp/input/"
 artifact=nasfloe-x86_64-uefi.img
 if [ "$profile" = local-console ]; then
     artifact=nasfloe-x86_64-uefi-local-console.img
+    grub=$(find "$top/out/build" -path '*/build-x86_64-efi/grub-core/bli.mod')
+    [ "$(printf '%s\n' "$grub" | wc -l)" -eq 1 ] && [ -f "$grub" ] ||
+        { echo 'Expected a single built x86-64 GRUB BLI module.' >&2; exit 1; }
+    grub-mkimage -d "${grub%/*}" -O x86_64-efi -o "$tmp/input/EFI/BOOT/BOOTX64.EFI" \
+        -p /EFI/BOOT boot linux fat part_gpt bli normal serial
     install -m 0644 "$board/grub-local-console.cfg" "$tmp/input/EFI/BOOT/grub.cfg"
     mkdir "$tmp/overlay"
     install -m 0755 "$board/nasfloe-console-init" "$tmp/overlay/nasfloe-console-init"

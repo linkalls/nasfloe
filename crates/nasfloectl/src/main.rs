@@ -140,6 +140,8 @@ fn main() {
     let mut out = io::stdout().lock();
     let result = if args == ["serve-local"] {
         local::serve(collect)
+    } else if args == ["protection", "--console"] {
+        protection::console(&mut out)
     } else if args == ["firmware-boot", "--json"] {
         firmware::run(&mut out)
     } else if let [cmd, flag, id, seq] = args.as_slice() {
@@ -170,7 +172,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl firmware-boot --json | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 

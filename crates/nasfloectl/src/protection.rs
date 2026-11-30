@@ -183,6 +183,7 @@ fn swap_id(path: &Path) -> Option<Id> {
     ))
 }
 
+#[derive(PartialEq, Eq)]
 struct Snapshot {
     graph: Graph,
     findings: Findings,
@@ -226,6 +227,60 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         write!(out, "]}}")?;
     }
     writeln!(out, "]}}")
+}
+
+// Atomic presentation: an unstable snapshot prints no disk statuses.
+pub fn console(out: &mut impl Write) -> io::Result<()> {
+    let first = snapshot()?;
+    let loader = super::firmware::loader_partition_hint();
+    let get_rows = |s: &Snapshot| -> io::Result<Vec<(Id, String, u64)>> {
+        let mut rows = Vec::new();
+        for (dev, node) in s.graph.iter().filter(|(_, node)| !node.partition) {
+            let name = &node.name;
+            if ["loop", "ram", "zram"].iter().any(|prefix| name.starts_with(prefix)) { continue; }
+            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)) {
+                return Err(invalid("display device name"));
+            }
+            if rows.len() == 10 { break; }
+            let path = Path::new("/sys/block").join(name);
+            let sectors = number::<u64>(&attr(&path.join("size"))?, "capacity")?;
+            let sequence = number::<u64>(&attr(&path.join("diskseq"))?, "diskseq")?;
+            if at(&path)? != *dev || node.generation != Some(sequence) {
+                return Err(invalid("changed disk identity"));
+            }
+            rows.push((*dev, name.clone(), sectors));
+        }
+        Ok(rows)
+    };
+    let rows = get_rows(&first)?;
+    let second = snapshot()?;
+    if first != second || rows != get_rows(&second)? {
+        return Err(invalid("disk state changed during scan"));
+    }
+
+    match (loader, super::firmware::loader_partition_hint()) {
+        (Ok(before), Ok(after)) if before == after => writeln!(out, "Loader partition ID: {after}")?,
+        _ => writeln!(out, "Loader partition ID unavailable or changed.")?,
+    }
+    writeln!(out, "Boot disk not verified. Partition IDs can be duplicated.\n")?;
+    writeln!(out, "{:<16} {:>14}  Observed status", "Device", "Capacity (MiB)")?;
+    for (dev, name, sectors) in &rows {
+        let reasons = first.findings.get(dev);
+        let status = match reasons {
+            Some(r) if r.iter().any(|x| x.starts_with("mounted") || *x == "active_swap_backing"
+                || *x == "active_holder_backing") => "Protected: in use",
+            Some(r) if r.contains("existing_partition") => "Protected: partitions",
+            Some(_) => "Protected: read only",
+            None => "Unassessed",
+        };
+        writeln!(out, "{:<16} {:>14}  {status}", name, sectors / 2048)?;
+    }
+    if rows.is_empty() { writeln!(out, "(No observed whole devices.)")?; }
+    if rows.len() == 10 { writeln!(out, "(Showing at most 10 devices.)")?; }
+    if first.unresolved_mount || first.unresolved_swap {
+        writeln!(out, "Some mounted or swap backing devices could not be resolved.")?;
+    }
+    writeln!(out, "\nUnassessed does not mean empty or safe to erase.")
 }
 
 fn select(s: &Snapshot, dev: Id, seq: u64, disk: &super::Device) -> io::Result<()> {
