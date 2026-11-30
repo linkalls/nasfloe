@@ -101,8 +101,11 @@ kernel-visible partitions. It does not start an installation or determine
 that an unmarked disk is empty. The separate [firmware diagnostic](installer-validation.md#firmware-boot-option-diagnostics)
 observes the selected UEFI boot option without writing EFI variables or
 opening block devices. A GPT partition hint, if present, does not verify
-where the running OS came from or authorize installation. No physical
-installer or persistent settings are available yet.
+where the running OS came from or authorize installation. The opt-in
+[local console preview](installer-validation.md#read-only-local-console-preview)
+adds USB boot and keyboard-driven disk observation. It does not start
+an installation. No physical installer or persistent settings are
+available yet.
 
 ### Update signature preflight
 

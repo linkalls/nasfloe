@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# PID 1 for the read-only preview profile. Never invoke normal init or a shell prompt.
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+fail() {
+    printf '%s\n' 'Nasfloe disk preview unavailable. No changes were made.' >&2
+    while :; do sleep 60; done
+}
+mount -t devtmpfs devtmpfs /dev || fail
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys || fail
+mount -t proc -o ro,nosuid,nodev,noexec proc /proc || fail
+[ -c /dev/tty1 ] || fail
+exec 3<>/dev/tty1
+stty -echo -isig -iexten icanon icrnl <&3 || fail
+
+screen() {
+    printf '\033[2J\033[H\033[1;36mNasfloe OS\033[0m  |  Disk preview\n\n'
+    printf '%s\n\n' 'Read only. This session cannot install or modify disks.'
+    if [ "$1" -gt 0 ]; then
+        printf '%-16s %16s\n' 'Device' 'Capacity (MiB)'
+        shown=0
+        for block in /sys/block/*; do
+            name=${block##*/}
+            case "$name" in
+                ''|*[!a-zA-Z0-9_.-]*|loop*|ram*|zram*) continue ;;
+            esac
+            IFS= read -r sectors < "$block/size" || continue
+            case "$sectors" in ''|*[!0-9]*) continue ;; esac
+            [ "$shown" -lt 12 ] || { printf '%s\n' '(Additional devices not shown.)'; break; }
+            printf '%-16s %16s\n' "$name" "$((sectors / 2048))"
+            shown=$((shown + 1))
+        done
+        [ "$shown" -gt 0 ] || printf '%s\n' '(No supported block devices detected.)'
+        printf '\n%s\n\n' 'Capacity and device names are observations, not install authorization.'
+    fi
+    printf '%s\n' 'Press Enter to scan or refresh.'
+}
+serial() {
+    [ -c /dev/ttyS0 ] || return 0
+    printf '%s\n' "$1" > /dev/ttyS0
+}
+
+screen 0 >&3
+serial "$(grep '^MemAvailable:' /proc/meminfo)"
+serial 'NASFLOE_LOCAL_PREVIEW_READY'
+while :; do
+    # Ignore non-empty lines. Input is never passed to a command.
+    if IFS= read -r input <&3; then
+        [ -z "$input" ] || continue
+        screen 1 >&3
+        serial 'NASFLOE_LOCAL_PREVIEW_SCANNED'
+    else
+        sleep 1
+    fi
+done

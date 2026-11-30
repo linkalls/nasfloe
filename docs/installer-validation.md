@@ -111,3 +111,37 @@ local keyboard/display path, and physical USB installation remain open.
 python3 tests/qemu_firmware.py --ram 256 --loader usb-duplicate \
   --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
 ```
+
+## Read-only local console preview
+
+The opt-in x86-64 UEFI preview makes the first boot usable with a display
+and keyboard rather than a serial terminal. It starts a dedicated RAM-only
+session. Press **Enter** to list the first 12 observed whole devices and
+their capacities; press it again to refresh. It does not identify a safe
+install target, activate RAID, mount a data filesystem, start a network
+service, accept commands or provide a login. A device name and capacity
+are hints only. The development GRUB menu is editable and the image is
+not Secure Boot media; this is not a security boundary against someone
+controlling the firmware or boot media.
+
+```sh
+./scripts/build-image.sh
+./scripts/build-uefi.sh --local-console
+python3 tests/qemu_local_console.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+The output is `out/images/nasfloe-x86_64-uefi-local-console.img`; it does
+not overwrite the normal serial image. The test boots from disposable
+USB storage via OVMF, captures VGA frames, sends Enter through a USB
+keyboard with PS/2 disabled, and hashes the boot media and a separate
+writable virtual data disk before and after. It does not use direct
+kernel injection or depend on an interactive serial terminal. The
+[QEMU monitor](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+connects to a private stdio pipe and is not exposed on the network.
+This covers simulated hardware only and does not install to any disk.
+
+Observed with the local OVMF 4 MiB firmware: VGA and keyboard pass at
+256 and 512 MiB RAM. At 128 MiB the firmware loader reported
+`EFI_OUT_OF_RESOURCES` before Linux started. This result does not
+measure the separate direct-kernel image's minimum RAM.
