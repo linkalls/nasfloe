@@ -4,10 +4,13 @@ import argparse
 import gzip
 import os
 import re
+import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +26,38 @@ def newc_entry(name: str, data: bytes, mode: int, inode: int) -> bytes:
     return item + b"\0" * (-len(item) % 4) + data + b"\0" * (-len(data) % 4)
 
 
+def interrupt_rebuild(command: list[str]) -> tuple[str, str]:
+    """Cut only the QEMU process started here after confirmed resync progress."""
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    trace = bytearray()
+    marker = re.compile(rb"(?:^|\n)NASFLOE_POWER_CUT ([0-9a-f]{64}) (\d+) (\d+)\r?\n")
+    detected = None
+    try:
+        with selectors.DefaultSelector() as s:
+            s.register(p.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + 140
+            while time.monotonic() < deadline:
+                if not s.select(timeout=min(1, max(0, deadline - time.monotonic()))):
+                    continue
+                chunk = os.read(p.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                trace.extend(chunk)
+                if len(trace) > 4 * 1024 * 1024:
+                    break
+                m = marker.search(trace)
+                if m and 0 < int(m[2]) < int(m[3]) and p.poll() is None:
+                    detected = m[1].decode()
+                    p.kill()
+                    break
+    finally:
+        if p.poll() is None:
+            p.kill()
+        code = p.wait(timeout=10)
+        p.stdout.close()
+    return trace.decode("utf-8", errors="replace"), detected if code == -signal.SIGKILL else ""
+
+
 def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) -> str:
     command = [
         qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
@@ -35,17 +70,27 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         if not stat.S_ISREG(disk.lstat().st_mode):
             raise RuntimeError("fixture is not a regular file")
         command += [
-            "-drive", f"file={disk},if=none,id=fixture-{key},format=raw",
+            "-drive", f"file={disk},if=none,id=fixture-{key},format=raw,cache=directsync",
             "-device", f"virtio-blk-pci,drive=fixture-{key},serial=nasfloe-fixture-{key}",
         ]
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-    log = result.stdout.decode("utf-8", errors="replace")
     logs = IMAGE_DIR.parent / "test-logs"
     logs.mkdir(exist_ok=True)
+    if phase == "cut":
+        log, expected = interrupt_rebuild(command)
+        (logs / f"raid1-{ram}MiB-{phase}.log").write_text(log)
+        if not expected or "NASFLOE_TEST_FAILED" in log:
+            raise RuntimeError(f"rebuild power cut not verified: see {logs}")
+        return expected
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    log = result.stdout.decode("utf-8", errors="replace")
     (logs / f"raid1-{ram}MiB-{phase}.log").write_text(log)
     match = re.findall(rf"^NASFLOE_TEST_OK {phase} ([0-9a-f]{{64}})\s*$", log, re.MULTILINE)
     if result.returncode or len(match) != 1 or "NASFLOE_TEST_FAILED" in log:
         raise RuntimeError(f"{phase} did not complete: see {logs}")
+    if phase == "recover" and not all(line in log for line in (
+        "recover of RAID array md127", "md127: recover done", "NASFLOE_FS_READONLY_CHECK_OK",
+    )):
+        raise RuntimeError(f"no resumed rebuild or clean filesystem check: see {logs}")
     for line in log.splitlines():
         if line.startswith("NASFLOE_MEM "):
             print(phase, line)
@@ -55,6 +100,7 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
 def main() -> None:
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--ram", type=int, choices=(64, 128, 256, 512, 1024, 2048), default=256)
+    args.add_argument("--cut-rebuild", action="store_true", help="kill QEMU during RAID resync")
     ns = args.parse_args()
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if not qemu:
@@ -79,11 +125,12 @@ def main() -> None:
         for disk in disks.values():
             with disk.open("xb") as image:
                 image.truncate(FIXTURE_BYTES)
-        original = boot(qemu, ns.ram, initrd, disks, "create")
-        restored = boot(qemu, ns.ram, initrd, {k: disks[k] for k in "bc"}, "reboot")
+        first, second = ("cut", "recover") if ns.cut_rebuild else ("create", "reboot")
+        original = boot(qemu, ns.ram, initrd, disks, first)
+        restored = boot(qemu, ns.ram, initrd, {k: disks[k] for k in "bc"}, second)
         if original != restored:
             raise RuntimeError("payload checksum changed across reboot")
-        print(f"RAID1 PASS ram={ns.ram}MiB payload_sha256={restored}")
+        print(f"RAID1 PASS ram={ns.ram}MiB mode={second} payload_sha256={restored}")
 
 
 if __name__ == "__main__":

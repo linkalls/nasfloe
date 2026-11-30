@@ -21,6 +21,8 @@ for arg in $(cat /proc/cmdline); do
   case "$arg" in
     nasfloe_fixture=create) phase=create ;;
     nasfloe_fixture=reboot) phase=reboot ;;
+    nasfloe_fixture=cut) phase=cut ;;
+    nasfloe_fixture=recover) phase=recover ;;
   esac
 done
 [ -n "$phase" ]
@@ -52,7 +54,7 @@ wait_clean() {
 md=/dev/md127
 [ ! -e /sys/block/md127 ]
 mkdir -p /testmnt
-if [ "$phase" = create ]; then
+if [ "$phase" = create ] || [ "$phase" = cut ]; then
   a=$(fixture nasfloe-fixture-a)
   [ "$a" != "$b" ] && [ "$a" != "$c" ]
   for disk in "$a" "$b" "$c"; do
@@ -77,19 +79,52 @@ if [ "$phase" = create ]; then
   [ "$(sha256sum /testmnt/payload | cut -d' ' -f1)" = "$hash" ]
   printf '%s\n' 'degraded-write' > /testmnt/after-failure
   sync
+  if [ "$phase" = cut ]; then
+    echo 1024 > /sys/block/md127/md/sync_speed_max
+  fi
   mdadm "$md" --add "$c"
+  if [ "$phase" = cut ]; then
+    i=0
+    while [ "$i" -lt 10 ]; do
+      progress=$(cat /sys/block/md127/md/sync_completed)
+      set -- $progress
+      if [ "$#" -eq 3 ] && [ "$2" = / ] && [ "$1" -gt 0 ] && [ "$1" -lt "$3" ] &&
+          [ "$(cat /sys/block/md127/md/sync_action)" = recover ]; then
+        printf 'NASFLOE_POWER_CUT %s %s %s\n' "$hash" "$1" "$3"
+        # Only the host terminates the VM. No guest shutdown or sync here.
+        sleep 90
+        exit 1
+      fi
+      sleep 1
+      i=$((i + 1))
+    done
+    exit 1
+  fi
   wait_clean
   [ "$(cat /sys/block/md127/md/degraded)" = 0 ]
   [ "$(cat /sys/block/md127/md/sync_action)" = idle ]
   [ "$(sha256sum /testmnt/payload | cut -d' ' -f1)" = "$hash" ]
 else
   mdadm --assemble --run "$md" "$b" "$c"
+  if [ "$phase" = recover ]; then
+    # Permit the journal to replay and let the same members finish recovery.
+    # No force, replacement, zeroing, or filesystem repair is used.
+    wait_clean
+  fi
   [ "$(cat /sys/block/md127/md/degraded)" = 0 ]
-  mount -t ext4 -o ro,noload "$md" /testmnt
+  if [ "$phase" = recover ]; then
+    mount -t ext4 -o ro "$md" /testmnt
+  else
+    mount -t ext4 -o ro,noload "$md" /testmnt
+  fi
   hash=$(sha256sum /testmnt/payload | cut -d' ' -f1)
 fi
 [ "$(cat /testmnt/after-failure)" = degraded-write ]
 umount /testmnt
+if [ "$phase" = recover ]; then
+  e2fsck -fn "$md"
+  echo NASFLOE_FS_READONLY_CHECK_OK
+fi
 mdadm --stop "$md"
 awk '/^(MemTotal|MemAvailable|Cached|Slab|SReclaimable|KernelStack|PageTables):/ {print "NASFLOE_MEM", $1, $2, $3}' /proc/meminfo
 echo "NASFLOE_TEST_OK $phase $hash"

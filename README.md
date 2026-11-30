@@ -26,6 +26,7 @@ Actions, or hosted compute are required to run the test.
 python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/qemu_boot.py --ram 64
 python3 tests/qemu_raid1.py --ram 256
+python3 tests/qemu_raid1.py --ram 128 --cut-rebuild
 ```
 
 For an optional disk-boot check, use the non-Secure-Boot x86-64 OVMF code
@@ -59,6 +60,7 @@ See [first measurements](docs/first-validation.md), [roadmap](ROADMAP.md),
 and [architecture](docs/architecture.md).
 [Product release gates](docs/product-readiness.md) separate verified behavior from work still needed before real use.
 [UEFI validation](docs/uefi-validation.md) records the tested RAM configurations.
+[RAID1 interruption](docs/raid1-interruption.md) describes the VM power-cut check.
 
 The Nasfloe-authored source is Apache-2.0. Built images contain third-party
 components under separate licenses; see [third-party compliance](docs/third-party.md).
