@@ -75,18 +75,24 @@ python3 tests/qemu_ab_promote.py --ram 256 \
   --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
 ```
 
-The harness exercises two independent copies of the armed fixture. Both
-boot B once after GRUB persists the consumed trial flag. Without the expected
-settings, B declines the trial; the next boot reaches A without any changes
-apart from the flag. With the expected settings, B checks the read-only disk
-inventory and writes an acknowledgement to ext4 via a temporary file, rename
-and sync. GRUB recognizes it on two cold restarts and boots B without more
-writes. If B's boot files subsequently become unreadable, GRUB still boots A.
+This harness requires Python's `cryptography` package on the host. It builds
+two distinct slot B images, signs their manifests with an ephemeral key, and
+stages the exact verified bytes only into B on disposable host files. A modified
+payload is rejected without changing the disk. No key is persisted or shipped.
 
-The harness checks the ext4 state with read-only e2fsck, compares the saved
-settings and acknowledgement byte for byte, and verifies that no writes
-reached A, B, or any disk area outside the state partition and trial flag.
-The original test image stays unchanged. This does not exercise a power cut
-during promotion. The fixed test release and A/B identifiers are not bound
-to a signed production manifest. There is no watchdog, authenticated
-boot-good service, or in-OS updater in the stock image.
+Each trial consumes the armed EFI flag before loading B. One trial with missing
+settings and one trial with a signed payload whose embedded release disagrees
+with the expected trial release both decline promotion. The next boot reaches A;
+only the EFI flag changes. For the matching release and settings, B runs the
+read-only disk inventory and writes its acknowledgement to ext4 using sync and
+rename. GRUB selects B on two cold restarts without more writes, and uses A if
+B subsequently becomes unreadable.
+
+The test checks ext4 with read-only e2fsck, compares settings and acknowledgement
+byte for byte, and verifies no promotion writes reached A, B, or any disk area
+outside state and the trial flag. The original fixture stays unchanged. The
+release identifiers are fixed to this test. Comparing an embedded release label
+to the fixture's expected value catches a packaging mismatch; it does not
+authenticate the kernel, settings, boot acknowledgement or subsequent boots.
+There is no test of power loss during promotion, no watchdog, and no in-OS
+updater in the stock image.

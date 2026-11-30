@@ -13,6 +13,12 @@ finish() {
 }
 trap finish EXIT
 grep -qw nasfloe_slot=B /proc/cmdline
+# The trial metadata and the version embedded in the staged rootfs must agree.
+# This is a fixture readiness check, not authentication of the running system.
+if [ "$(cat /etc/nasfloe-fixture-release 2>/dev/null || :)" != 10 ]; then
+    echo NASFLOE_PROMOTION_WRONG_RELEASE
+    exit 0
+fi
 [ -b /dev/sda4 ]
 [ -z "$(ls /sys/class/block/sda4/holders)" ]
 case "$(blkid /dev/sda4)" in

@@ -9,7 +9,11 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from qemu_ab_fixture import A, B, ESP, SECTOR, STATE, slot_offsets
+from qemu_ab_signed_stage import BOARD, SLOT_BYTES, range_digest, signed_manifest, stage
 from qemu_ab_state import STATE_BYTES, outside_state
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
 from qemu_uefi import checksum, verify_disk_boot
@@ -20,6 +24,7 @@ COMMITTED = b"NASFLOE_PROMOTION_COMMITTED"
 REJECTED = b"NASFLOE_PROMOTION_REJECTED"
 ACK = b"NASFLOE_PROMOTION_ACKNOWLEDGED"
 FAILED = b"NASFLOE_PROMOTION_FAILED"
+WRONG = b"NASFLOE_PROMOTION_WRONG_RELEASE"
 
 
 def run(args: argparse.Namespace, work: Path, source: Path) -> None:
@@ -52,18 +57,53 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     mcopy(baseline, ESP, config, "::/EFI/BOOT/grub.cfg")
     mcopy(baseline, ESP, armed, "::/EFI/BOOT/grubenv")
 
-    archive = b""
-    for index, (name, payload, mode) in enumerate((
-        ("etc/init.d/S99nasfloe-promote", (ROOT / "tests/guest-ab-promote.sh").read_bytes(), 0o100755),
-        ("etc/nasfloe-fixture-good.env", good.read_bytes(), 0o100644),
-        ("TRAILER!!!", b"", 0),
-    ), start=1):
-        archive += newc_entry(name, payload, mode, index)
-    initrd = work / "rootfs.cpio.gz"
-    with initrd.open("xb") as dst, (IMAGE_DIR / "rootfs.cpio.gz").open("rb") as src:
-        shutil.copyfileobj(src, dst)
-        dst.write(gzip.compress(archive, mtime=0))
-    mcopy(baseline, B, initrd, "::rootfs.cpio.gz")
+    signer = Ed25519PrivateKey.generate()
+    key = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    def build_slot(release_marker: bytes) -> bytes:
+        archive = b""
+        for index, (name, data, mode) in enumerate((
+            ("etc/init.d/S99nasfloe-promote", (ROOT / "tests/guest-ab-promote.sh").read_bytes(), 0o100755),
+            ("etc/nasfloe-fixture-good.env", good.read_bytes(), 0o100644),
+            ("etc/nasfloe-fixture-release", release_marker + b"\n", 0o100644),
+            ("TRAILER!!!", b"", 0),
+        ), start=1):
+            archive += newc_entry(name, data, mode, index)
+        initrd = work / ("rootfs-" + release_marker.decode("ascii") + ".cpio.gz")
+        with initrd.open("xb") as dst, (IMAGE_DIR / "rootfs.cpio.gz").open("rb") as src:
+            shutil.copyfileobj(src, dst)
+            dst.write(gzip.compress(archive, mtime=0))
+        slot_image = work / ("slot-" + release_marker.decode("ascii") + ".img")
+        with baseline.open("rb") as source_image:
+            source_image.seek(offsets[B])
+            slot_image.write_bytes(source_image.read(SLOT_BYTES))
+        tool(tools / "bin/mcopy", "-o", "-i", slot_image, initrd, "::rootfs.cpio.gz")
+        return slot_image.read_bytes()
+
+    def stage_release(disk: Path, payload: bytes) -> None:
+        manifest = signed_manifest(BOARD, "10", payload)
+        expected = range_digest(disk, offsets[B], payload)
+        stage(disk, payload, manifest, signer.sign(manifest), key)
+        if checksum(disk) != expected:
+            raise RuntimeError("signed staging changed bytes outside slot B")
+
+    payload = build_slot(b"10")
+    incorrect_payload = build_slot(b"11")
+    baseline_digest = checksum(baseline)
+    manifest = signed_manifest(BOARD, "10", payload)
+    tampered = payload[:-1] + bytes([payload[-1] ^ 1])
+    try:
+        stage(baseline, tampered, manifest, signer.sign(manifest), key)
+    except ValueError as error:
+        if str(error) != "digest mismatch" or checksum(baseline) != baseline_digest:
+            raise RuntimeError("tampered update was not rejected without changes") from error
+    else:
+        raise RuntimeError("tampered update was accepted")
+
+    wrong = work / "wrong-release.img"
+    shutil.copyfile(baseline, wrong)
+    stage_release(wrong, incorrect_payload)
+    stage_release(baseline, payload)
 
     flags = armed.read_bytes()
     consumed = flags.replace(b"nasfloe_trial=1\n", b"nasfloe_trial=0\n")
@@ -100,14 +140,14 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
         if (result.returncode or trace.count(marker) != 1
                 or not (0 <= trace.find(TRIAL) < trace.find(b"nasfloe_slot=B nasfloe_trial_release=10")
                         < trace.find(marker))
-                or any(blocked in trace for blocked in (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A",
-                                                         ACK if marker == REJECTED else REJECTED))):
+                or any(blocked != marker and blocked in trace for blocked in
+                       (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A", ACK, REJECTED, WRONG))):
             raise RuntimeError(f"trial did not report expected status: {log}")
 
     def login(disk: Path, slot: bytes, marker: bytes, label: str) -> None:
         verify_disk_boot(args.qemu, args.ram, disk, args.ovmf_code, args.ovmf_vars,
                          label=f"promote-{label}", expected=(marker, b"nasfloe_slot=" + slot),
-                         forbidden=(TRIAL, ACK, REJECTED, FAILED,
+                         forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED,
                                     b"nasfloe_slot=" + (b"A" if slot == b"B" else b"B")))
 
     denied = work / "not-ready.img"
@@ -119,15 +159,31 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     if checksum(denied) != checksum(standard):
         raise RuntimeError("rollback changed the disk")
 
-    healthy = work / "ready.img"
+    def install_settings(disk: Path, state_img: Path) -> None:
+        with disk.open("r+b") as f:
+            f.seek(state)
+            state_img.write_bytes(f.read(STATE_BYTES))
+            tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} settings.conf", state_img)
+            f.seek(state)
+            f.write(state_img.read_bytes())
+
     state_img = work / "state.ext4"
+    install_settings(wrong, state_img)
+    wrong_contents = wrong.read_bytes()
+    if wrong_contents[start:start + len(flags)] != flags:
+        raise RuntimeError("wrong-release image was not armed")
+    wrong_expected = range_digest(wrong, start, consumed)
+    del wrong_contents
+    cold_trial(wrong, WRONG, "wrong-release")
+    if checksum(wrong) != wrong_expected:
+        raise RuntimeError("wrong-release rejection touched more than the trial flag")
+    login(wrong, b"A", PRIOR, "wrong-release-rollback")
+    if checksum(wrong) != wrong_expected:
+        raise RuntimeError("wrong-release fallback wrote to disk")
+
+    healthy = work / "ready.img"
     shutil.copyfile(baseline, healthy)
-    with healthy.open("r+b") as f:
-        f.seek(state)
-        state_img.write_bytes(f.read(STATE_BYTES))
-        tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} settings.conf", state_img)
-        f.seek(state)
-        f.write(state_img.read_bytes())
+    install_settings(healthy, state_img)
     before_health = checksum(state_img)
     cold_trial(healthy, ACK, "acknowledge")
     if outside_state(healthy, state) != outside_state(standard, state):
@@ -176,7 +232,7 @@ def main() -> None:
     finally:
         if checksum(source) != original:
             raise RuntimeError("source fixture changed")
-    print(f"A/B HEALTH PROMOTION PASS ram={args.ram}MiB source={original.hex()}")
+    print(f"SIGNED A/B HEALTH PROMOTION PASS ram={args.ram}MiB source={original.hex()}")
 
 
 if __name__ == "__main__":
