@@ -47,11 +47,19 @@ Known ambiguous mounts (including Btrfs) are flagged rather than guessed.
 Neither an observed root block device nor an observed `/boot/efi` mount proves
 which disk firmware booted. This build still boots into RAM and does not
 provision trusted boot-media provenance. The report also sees only its own
-mount namespace and does not probe all storage signatures or swap. Every
+mount namespace and does not probe on-disk storage signatures. Every
 successful JSON report has `boot_media_verified: false` and
 `mutations_authorized: false`. A future privileged component must make
 independent checks and revalidate identity and state while taking exclusive
 control. Do not use this report as permission to perform disk writes.
+
+The report marks active block swap and propagates protection through its
+observed backing devices. Swap files and block paths that cannot be matched
+to a kernel block device set `unresolved_active_swap`; their backing is
+not guessed. A detected change in the resolved swap devices or uncertainty
+flag makes the scan fail. Inactive swap signatures are not probed.
+The stock QEMU boot test activates and deactivates swap on a separate
+writable virtual fixture and checks both direct and local socket reports.
 
 The QEMU stock boot test checks read-only virtual disks, an unverified
 initramfs boot source, and unchanged disk hashes. The RAID fixture checks a

@@ -41,6 +41,13 @@ def main() -> None:
                 fixtures.append((disk, hashlib.file_digest(f, "sha256").hexdigest()))
             drives.extend(["-drive", f"if=none,id=d{i},file={disk},format=raw,readonly=on",
                            "-device", f"virtio-blk-pci,drive=d{i},serial={serial}"])
+        # This disk is a separate writable fixture. Production boot still uses
+        # the same image; only the test-only hook ever initializes swap.
+        swap = Path(scratch) / "swap.img"
+        with swap.open("xb") as f:
+            f.truncate(8 << 20)
+        drives.extend(["-drive", f"if=none,id=swap,file={swap},format=raw",
+                       "-device", "virtio-blk-pci,drive=swap,serial=nasfloe-swap-fixture"])
         result = subprocess.run(
             [qemu, "-machine", "q35,accel=tcg", "-m", str(ns.ram), "-smp", "2",
              "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
@@ -80,9 +87,24 @@ def main() -> None:
     observed = {d["name"]: d for d in report["devices"]}
     if (report["mutations_authorized"] is not False or report["boot_media_verified"] is not False
             or report["mounted_root_block_observed"] is not False
+            or report["unresolved_active_swap"] is not False
             or not all(observed[d["name"]]["status"] == "protected"
                        and observed[d["name"]]["reasons"] == ["kernel_read_only"] for d in found)):
         raise SystemExit(f"unexpected disk protection: {dest}")
+    swappers = [d for d in inventory["devices"] if d["serial"] == "nasfloe-swap-fixture"]
+    states = [json.loads(line.removeprefix("NASFLOE_PROTECTION_SWAP "))
+              for line in log.splitlines() if line.startswith("NASFLOE_PROTECTION_SWAP ")]
+    if len(swappers) != 1 or len(states) != 2:
+        raise SystemExit(f"missing swap fixture reports: {dest}")
+    name = swappers[0]["name"]
+    for index, state in enumerate(states):
+        statuses = {d["name"]: d for d in state["devices"]}
+        if (state["unresolved_active_swap"] is not False
+                or state["mutations_authorized"] is not False
+                or statuses[name]["reasons"] != (["active_swap_backing"] if index == 0 else [])
+                or statuses[name]["status"] != ("protected" if index == 0 else "unassessed")
+                or any(statuses[d["name"]]["reasons"] != ["kernel_read_only"] for d in found)):
+            raise SystemExit(f"unexpected live swap protection: {dest}")
     raids = [json.loads(line.removeprefix("NASFLOE_RAID_EMPTY "))
              for line in log.splitlines() if line.startswith("NASFLOE_RAID_EMPTY ")]
     if raids != [{"schema": 1, "read_only_api": True, "arrays": []}]:

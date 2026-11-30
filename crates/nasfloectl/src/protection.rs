@@ -3,6 +3,7 @@ use super::{attr, invalid, json_string, number};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 type Id = (u32, u32);
@@ -128,18 +129,67 @@ fn classify(g: &Graph, mounts: &str) -> io::Result<(Findings, bool, bool)> {
     Ok((findings, root_block_seen, unresolved_block_mount))
 }
 
+// A swap file's backing can involve multiple devices, and its string path
+// may be inaccessible in this namespace. Only resolve direct block swap.
+fn classify_swaps(
+    g: &Graph,
+    swaps: &str,
+    resolve: impl Fn(&Path) -> Option<Id>,
+) -> io::Result<(BTreeSet<Id>, bool)> {
+    let mut lines = swaps.lines();
+    if !lines.next().is_some_and(|h| h.split_ascii_whitespace()
+        .eq(["Filename", "Type", "Size", "Used", "Priority"])) {
+        return Err(invalid("swaps header"));
+    }
+    let mut active = BTreeSet::new();
+    let mut unresolved = false;
+    for line in lines {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if fields.len() < 5 {
+            return Err(invalid("swaps fields"));
+        }
+        // Do not interpret kernel-escaped names, names with whitespace, or
+        // deleted paths in this observer. They must not imply clearance.
+        match fields.as_slice() {
+            [path, "partition", _, _, _] if path.starts_with("/dev/") && !path.contains('\\') => {
+                match resolve(Path::new(path)).filter(|d| g.contains_key(d)) {
+                    Some(dev) => { active.insert(dev); }
+                    None => unresolved = true,
+                }
+            }
+            _ => unresolved = true,
+        }
+    }
+    Ok((active, unresolved))
+}
+
+fn swap_id(path: &Path) -> Option<Id> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.file_type().is_block_device() { return None; }
+    let d = meta.rdev();
+    // Linux dev_t encoding used by the userspace stat interface.
+    Some((
+        (((d & 0x0000_0000_000f_ff00) >> 8) | ((d & 0xffff_f000_0000_0000) >> 32)) as u32,
+        ((d & 0xff) | ((d & 0x0000_0fff_fff0_0000) >> 12)) as u32,
+    ))
+}
+
 pub fn run(out: &mut impl Write) -> io::Result<()> {
     let sys = Path::new("/sys/class/block");
     let proc = "/proc/self/mountinfo";
     let mounts = fs::read_to_string(proc)?;
     let g = graph(sys)?;
-    let (found, root_block, unresolved) = classify(&g, &mounts)?;
-    if mounts != fs::read_to_string(proc)? || g != graph(sys)? || mounts != fs::read_to_string(proc)? {
-        return Err(invalid("block topology or mounts changed during scan"));
+    let (mut found, root_block, unresolved) = classify(&g, &mounts)?;
+    let swap_snapshot = || classify_swaps(&g, &fs::read_to_string("/proc/swaps")?, swap_id);
+    let (swaps, unresolved_swap) = swap_snapshot()?;
+    for dev in &swaps { mark(&g, &mut found, *dev, "active_swap_backing"); }
+    if mounts != fs::read_to_string(proc)? || g != graph(sys)? || mounts != fs::read_to_string(proc)?
+        || (swaps, unresolved_swap) != swap_snapshot()? {
+        return Err(invalid("block topology, mounts or swap changed during scan"));
     }
     // No firmware provenance, storage signature scan, namespace exclusivity
     // or destructive worker yet. Even an unmarked disk is unassessed.
-    write!(out, "{{\"schema\":1,\"read_only_api\":true,\"mutations_authorized\":false,\"boot_media_verified\":false,\"mounted_root_block_observed\":{root_block},\"unresolved_block_mount\":{unresolved},\"devices\":[")?;
+    write!(out, "{{\"schema\":1,\"read_only_api\":true,\"mutations_authorized\":false,\"boot_media_verified\":false,\"mounted_root_block_observed\":{root_block},\"unresolved_block_mount\":{unresolved},\"unresolved_active_swap\":{unresolved_swap},\"devices\":[")?;
     for (index, (dev, node)) in g.iter().filter(|(_, n)| !n.partition).enumerate() {
         if index > 0 { write!(out, ",")?; }
         write!(out, "{{\"name\":")?;
@@ -194,5 +244,33 @@ mod tests {
         ] { assert!(classify(&g, &format!("{root}\n{mount}")).unwrap().2); }
         assert!(classify(&g, "").is_err());
         assert!(classify(&g, "1 0 0:1 / / rw - broken").is_err());
+    }
+
+    #[test]
+    fn detects_block_swap_and_flags_unresolved_without_guessing() {
+        let (disk, part) = ((8,0), (8,1));
+        let g = Graph::from([
+            (disk, node("sda", &[], &[], false)),
+            (part, node("sda1", &[disk], &[], true)),
+        ]);
+        let header = "Filename Type Size Used Priority\n";
+        let resolve = |path: &Path| (path == Path::new("/dev/sda1")).then_some(part);
+        assert_eq!(classify_swaps(&g, header, resolve).unwrap(), (BTreeSet::new(), false));
+        let swap = format!("{header}/dev/sda1 partition 100 0 -2\n");
+        let (active, unknown) = classify_swaps(&g, &swap, resolve).unwrap();
+        assert!(!unknown);
+        let mut f = Findings::new();
+        for dev in active { mark(&g, &mut f, dev, "active_swap_backing"); }
+        assert!(f[&disk].contains("active_swap_backing"));
+        for row in [
+            "/dev/absent partition 100 0 -2",
+            "/data/swapfile file 100 0 -2",
+            "/etc/with spaces file 100 0 -2",
+            "/dev/alias\\040path partition 100 0 -2",
+        ] {
+            let (a, u) = classify_swaps(&g, &format!("{header}{row}\n"), resolve).unwrap();
+            assert!(a.is_empty() && u);
+        }
+        assert!(classify_swaps(&g, "bad header\n", resolve).is_err());
     }
 }

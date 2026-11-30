@@ -44,6 +44,31 @@ if su -s /bin/sh nobody -c 'nasfloectl disks --json --local >/tmp/unpriv-report 
 grep 'Permission denied' /tmp/unpriv-error
 if nasfloectl disks wipe --local >/dev/null 2>&1; then exit 1; fi
 nasfloectl raid --json --local >/dev/null
+# Only the separately provisioned, unsigned-to-start virtual fixture can
+# be touched. Stock init never runs the commands below.
+test "$(wc -l </proc/swaps)" -eq 1
+swapdisk=
+for sys in /sys/class/block/vd*; do
+  [ -r "$sys/serial" ] || continue
+  [ "$(tr -d '[:space:]' < "$sys/serial")" = nasfloe-swap-fixture ] || continue
+  [ -z "$swapdisk" ]
+  swapdisk="/dev/${sys##*/}"
+  [ -b "$swapdisk" ]
+  [ "$(cat "$sys/size")" = 16384 ]
+  [ "$(cat "$sys/ro")" = 0 ]
+  [ -z "$(blkid "$swapdisk" 2>/dev/null || :)" ]
+  [ -z "$(ls "$sys/holders")" ]
+done
+[ -n "$swapdisk" ]
+mkswap "$swapdisk"
+swapon "$swapdisk"
+[ "$(awk -v d="$swapdisk" '$1 == d && $2 == "partition" {print $1}' /proc/swaps)" = "$swapdisk" ]
+for state in active inactive; do
+  out=$(nasfloectl protection --json)
+  [ "$out" = "$(nasfloectl protection --json --local)" ]
+  printf 'NASFLOE_PROTECTION_SWAP %s\n' "$out"
+  if [ "$state" = active ]; then swapoff "$swapdisk"; fi
+done
 kill "$server"
 echo NASFLOE_LOCAL_OBSERVATION_OK
 # The CLI exposes observation only.
