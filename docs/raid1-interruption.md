@@ -16,6 +16,14 @@ ext4 replays its journal as needed and is mounted read-only. The original
 SHA-256 and the degraded-mode marker must match, and a subsequent
 `e2fsck -fn` must complete without errors.
 
+After recovery, the interruption test now cold-starts two additional guests.
+The first sees only the original surviving member; the second sees only the
+replacement. QEMU write-locks each member. Each guest assembles the single
+member with `mdadm --readonly` and without `--force`, confirms exactly one
+missing member, checks both files on an ext4 read-only mount with journal
+replay disabled, and runs `e2fsck -fn`. The host hashes each entire backing
+image before and after its solo boot, independently of the guest file hash.
+
 The 64, 128 and 256 MiB direct-kernel runs passed; the interrupt happened at
 8,192 of 129,024 sectors in these runs. A separate normal two-boot run also
 passed at 64 MiB. This is a process-abort test, not proof of real power-loss

@@ -2,6 +2,7 @@
 """Run a disposable two-boot RAID1 check; never accepts host disk arguments."""
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -92,11 +93,15 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         "-initrd", str(initrd), "-append",
         f"console=ttyS0 rdinit=/nasfloe-test/init nasfloe_fixture={phase}",
     ]
+    solo = phase in ("solo-b", "solo-c")
+    if solo and set(disks) != {phase[-1]}:
+        raise RuntimeError("single-survivor boot requires exactly the selected member")
+    disk_options = "readonly=on" if solo else "cache=directsync"
     for key, disk in disks.items():
         if not stat.S_ISREG(disk.lstat().st_mode):
             raise RuntimeError("fixture is not a regular file")
         command += [
-            "-drive", f"file={disk},if=none,id=fixture-{key},format=raw,cache=directsync",
+            "-drive", f"file={disk},if=none,id=fixture-{key},format=raw,{disk_options}",
             "-device", f"virtio-blk-pci,drive=fixture-{key},serial=nasfloe-fixture-{key}",
         ]
     logs = IMAGE_DIR.parent / "test-logs"
@@ -119,6 +124,11 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         "recover of RAID array md127", "md127: recover done", "NASFLOE_FS_READONLY_CHECK_OK",
     )):
         raise RuntimeError(f"no resumed rebuild or clean filesystem check: see {logs}")
+    if solo:
+        if log.splitlines().count("NASFLOE_SOLE_MEMBER_FS_CHECK_OK") != 1:
+            raise RuntimeError(f"missing single-member filesystem check: see {logs}")
+        raid_sample(log, "sole-member", 1, "idle")
+        return match[0]
     reports = [line.split(" ", 4) for line in log.splitlines()
                if line.startswith("NASFLOE_MOUNTED_MD ")]
     if len(reports) != 1:
@@ -173,6 +183,16 @@ def main() -> None:
         restored = boot(qemu, ns.ram, initrd, {k: disks[k] for k in "bc"}, second)
         if original != restored:
             raise RuntimeError("payload checksum changed across reboot")
+        if ns.cut_rebuild:
+            for key in "bc":
+                with disks[key].open("rb") as f:
+                    before = hashlib.file_digest(f, "sha256").digest()
+                recovered = boot(qemu, ns.ram, initrd, {key: disks[key]}, f"solo-{key}")
+                with disks[key].open("rb") as f:
+                    after = hashlib.file_digest(f, "sha256").digest()
+                if recovered != original or before != after:
+                    raise RuntimeError(f"member {key}: wrong payload or read-only image changed")
+                print(f"RAID1 SINGLE MEMBER PASS ram={ns.ram}MiB member={key} image_unchanged=true")
         print(f"RAID1 PASS ram={ns.ram}MiB mode={second} payload_sha256={restored}")
 
 

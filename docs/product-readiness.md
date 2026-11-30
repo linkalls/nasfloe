@@ -81,6 +81,9 @@ permission to operate on an array. No event service or user alert is installed.
 
 The QEMU tests compare CLI output against the expected absent, degraded,
 rebuilding and restored states in the disposable RAID1 fixture.
+The [interruption fixture](raid1-interruption.md) also verifies that either
+remaining virtual disk can independently recover the synced files after
+resync, without writing to the member. This is not product-level auto-import.
 See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).
 
 ### Independent-disk recovery

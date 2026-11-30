@@ -17,7 +17,7 @@
 | :--- | :--- |
 | **UEFI disk boot** | **65.02 MiB** GPT image boots to the stock serial login prompt at **256 MiB** RAM. No direct kernel injection. |
 | **Minimal system** | Stock init and isolated DHCP boot at **64 MiB** RAM via direct kernel boot. Linux reported **19,784 KiB MemAvailable** after startup in this test. |
-| **RAID1 + ext4** | A virtual member fails; the surviving disk remains readable and writable. After a forced VM stop during rebuild, the array resumes and the file's SHA-256 matches. |
+| **RAID1 + ext4** | A virtual member fails; the surviving disk remains readable and writable. After a forced VM stop during rebuild, the array resumes, and either member alone can recover both synced test files; the original payload SHA-256 still matches. |
 | **Read-only storage CLI** | See disks, backing devices for mounted volumes, missing RAID1 members, and rebuild progress. No disk writes or authorization to format. |
 
 The [backup recovery fixture](docs/backup-validation.md) tests file recovery without the original array. It is not a production backup feature.

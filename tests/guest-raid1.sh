@@ -23,6 +23,8 @@ for arg in $(cat /proc/cmdline); do
     nasfloe_fixture=reboot) phase=reboot ;;
     nasfloe_fixture=cut) phase=cut ;;
     nasfloe_fixture=recover) phase=recover ;;
+    nasfloe_fixture=solo-b) phase=solo-b ;;
+    nasfloe_fixture=solo-c) phase=solo-c ;;
   esac
 done
 [ -n "$phase" ]
@@ -39,9 +41,6 @@ fixture() {
   done
   return 1
 }
-b=$(fixture nasfloe-fixture-b)
-c=$(fixture nasfloe-fixture-c)
-[ "$b" != "$c" ]
 wait_clean() {
   attempts=0
   while [ "$(cat /sys/block/md127/md/degraded)" != 0 ] ||
@@ -54,6 +53,30 @@ wait_clean() {
 md=/dev/md127
 [ ! -e /sys/block/md127 ]
 mkdir -p /testmnt
+if [ "$phase" = solo-b ] || [ "$phase" = solo-c ]; then
+  member=$(fixture "nasfloe-fixture-${phase#solo-}")
+  # Only one whole disk may be attached and its virtual write lock must be on.
+  set -- /sys/block/vd*
+  [ "$#" -eq 1 ] && [ "${1##*/}" = "${member##*/}" ]
+  [ "$(cat "$1/ro")" = 1 ]
+  mdadm --assemble --run --readonly "$md" "$member"
+  [ "$(cat /sys/block/md127/ro)" = 1 ]
+  [ "$(cat /sys/block/md127/md/degraded)" = 1 ]
+  mount -t ext4 -o ro,noload "$md" /testmnt
+  hash=$(sha256sum /testmnt/payload | cut -d' ' -f1)
+  [ "$(cat /testmnt/after-failure)" = degraded-write ]
+  out=$(nasfloectl raid --json)
+  printf 'NASFLOE_RAID sole-member %s\n' "$out"
+  umount /testmnt
+  e2fsck -fn "$md"
+  echo NASFLOE_SOLE_MEMBER_FS_CHECK_OK
+  mdadm --stop "$md"
+  echo "NASFLOE_TEST_OK $phase $hash"
+  exit 0
+fi
+b=$(fixture nasfloe-fixture-b)
+c=$(fixture nasfloe-fixture-c)
+[ "$b" != "$c" ]
 if [ "$phase" = create ] || [ "$phase" = cut ]; then
   a=$(fixture nasfloe-fixture-a)
   [ "$a" != "$b" ] && [ "$a" != "$c" ]
@@ -76,8 +99,8 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
   mdadm "$md" --fail "$a"
   mdadm "$md" --remove "$a"
   [ "$(cat /sys/block/md127/md/degraded)" = 1 ]
-out=$(nasfloectl raid --json)
-printf 'NASFLOE_RAID degraded %s\n' "$out"
+  out=$(nasfloectl raid --json)
+  printf 'NASFLOE_RAID degraded %s\n' "$out"
   [ "$(sha256sum /testmnt/payload | cut -d' ' -f1)" = "$hash" ]
   printf '%s\n' 'degraded-write' > /testmnt/after-failure
   sync
