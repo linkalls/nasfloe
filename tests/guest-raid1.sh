@@ -76,6 +76,8 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
   mdadm "$md" --fail "$a"
   mdadm "$md" --remove "$a"
   [ "$(cat /sys/block/md127/md/degraded)" = 1 ]
+out=$(nasfloectl raid --json)
+printf 'NASFLOE_RAID degraded %s\n' "$out"
   [ "$(sha256sum /testmnt/payload | cut -d' ' -f1)" = "$hash" ]
   printf '%s\n' 'degraded-write' > /testmnt/after-failure
   sync
@@ -90,6 +92,8 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
       set -- $progress
       if [ "$#" -eq 3 ] && [ "$2" = / ] && [ "$1" -gt 0 ] && [ "$1" -lt "$3" ] &&
           [ "$(cat /sys/block/md127/md/sync_action)" = recover ]; then
+        out=$(nasfloectl raid --json)
+        printf 'NASFLOE_RAID rebuilding %s\n' "$out"
         printf 'NASFLOE_POWER_CUT %s %s %s\n' "$hash" "$1" "$3"
         # Only the host terminates the VM. No guest shutdown or sync here.
         sleep 90
@@ -120,6 +124,8 @@ else
   hash=$(sha256sum /testmnt/payload | cut -d' ' -f1)
 fi
 [ "$(cat /testmnt/after-failure)" = degraded-write ]
+out=$(nasfloectl raid --json)
+printf 'NASFLOE_RAID restored %s\n' "$out"
 out=$(nasfloectl protection --json)
 printf 'NASFLOE_MOUNTED_MD %s %s %s %s\n' "${b##*/}" "${c##*/}" "${md##*/}" "$out"
 umount /testmnt

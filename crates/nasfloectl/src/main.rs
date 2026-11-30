@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 mod protection;
+mod raid;
 
 use std::fs;
 use std::io::{self, Write};
@@ -131,12 +132,14 @@ fn main() {
         inventory(Path::new("/sys/block")).and_then(|d| render(&mut out, &d))
     } else if args == ["protection", "--json"] {
         protection::run(&mut out)
+    } else if args == ["raid", "--json"] {
+        raid::run(Path::new("/sys/block"), &mut out)
     } else {
-        eprintln!("Usage: nasfloectl <disks|protection> --json");
+        eprintln!("Usage: nasfloectl <disks|protection|raid> --json");
         std::process::exit(2);
     };
     if let Err(e) = result {
-        eprintln!("Disk report unavailable: {e}");
+        eprintln!("Storage report unavailable: {e}");
         std::process::exit(1);
     }
 }

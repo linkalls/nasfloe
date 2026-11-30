@@ -59,6 +59,31 @@ def interrupt_rebuild(command: list[str]) -> tuple[str, str]:
     return trace.decode("utf-8", errors="replace"), detected if code == -signal.SIGKILL else ""
 
 
+def raid_sample(log: str, phase: str, missing: int, action: str) -> None:
+    prefix = f"NASFLOE_RAID {phase} "
+    reports = [json.loads(line.removeprefix(prefix))
+               for line in log.splitlines() if line.startswith(prefix)]
+    if len(reports) != 1:
+        raise RuntimeError(f"expected one RAID report: {phase}")
+    status = reports[0]
+    arrays = status["arrays"]
+    if (status["schema"] != 1 or status["read_only_api"] is not True
+            or len(arrays) != 1 or arrays[0]["name"] != "md127"
+            or arrays[0]["level"] != "raid1" or arrays[0]["diskseq"] <= 0):
+        raise RuntimeError(f"invalid MD observation: {phase}")
+    r = arrays[0]["raid1"]
+    if (r["expected_members"] != 2 or r["missing_members"] != missing
+            or r["sync_action"] != action):
+        raise RuntimeError(f"unexpected RAID1 status: {phase}: {r}")
+    progress = r["sync_progress"]
+    if action == "recover":
+        if (progress["status"] != "measuring"
+                or not 0 < progress["completed_sectors"] < progress["total_sectors"]):
+            raise RuntimeError(f"unexpected progress: {progress}")
+    elif progress is not None:
+        raise RuntimeError(f"idle RAID1 reported a rebuild: {phase}")
+
+
 def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) -> str:
     command = [
         qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
@@ -81,6 +106,8 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         (logs / f"raid1-{ram}MiB-{phase}.log").write_text(log)
         if not expected or "NASFLOE_TEST_FAILED" in log:
             raise RuntimeError(f"rebuild power cut not verified: see {logs}")
+        raid_sample(log, "degraded", 1, "idle")
+        raid_sample(log, "rebuilding", 1, "recover")
         return expected
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
     log = result.stdout.decode("utf-8", errors="replace")
@@ -104,6 +131,9 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
                        and "mounted_backing" in devices[n]["reasons"] for n in (b, c, md))
             or not all("active_holder_backing" in devices[n]["reasons"] for n in (b, c))):
         raise RuntimeError(f"mounted RAID or its backing disks are not marked protected: {logs}")
+    if phase == "create":
+        raid_sample(log, "degraded", 1, "idle")
+    raid_sample(log, "restored", 0, "idle")
     for line in log.splitlines():
         if line.startswith("NASFLOE_MEM "):
             print(phase, line)

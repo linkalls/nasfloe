@@ -22,6 +22,8 @@ out=$(nasfloectl disks --json)
 printf 'NASFLOE_DISKS %s\n' "$out"
 out=$(nasfloectl protection --json)
 printf 'NASFLOE_PROTECTION %s\n' "$out"
+out=$(nasfloectl raid --json)
+printf 'NASFLOE_RAID_EMPTY %s\n' "$out"
 # The CLI exposes observation only.
 if nasfloectl disks wipe >/dev/null 2>&1; then exit 1; fi
 sleep 3

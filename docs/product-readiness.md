@@ -58,3 +58,19 @@ initramfs boot source, and unchanged disk hashes. The RAID fixture checks a
 mounted Linux MD array and both of its actual backing disks. Partition and
 device-mapper propagation are tested using synthetic topology; there is no
 device-mapper driver in the current development image.
+
+### Read-only RAID1 status
+
+`nasfloectl raid --json` reports Linux MD arrays exposed through sysfs. For
+RAID1 it exposes the raw kernel array state and sync action, expected and
+missing member counts, and available sync progress in sectors. Progress can be
+unavailable or delayed; neither is an estimate. Other MD levels report the
+observed level with no RAID1 detail. An array absent from this report may
+still have on-disk metadata: the command does not scan block devices or
+import arrays. Read failures, invalid counters and detected state changes exit
+nonzero. This is an observation, not a consistency check, health verdict or
+permission to operate on an array. No event service or user alert is installed.
+
+The QEMU tests compare CLI output against the expected absent, degraded,
+rebuilding and restored states in the disposable RAID1 fixture.
+See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).

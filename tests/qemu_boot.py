@@ -82,6 +82,10 @@ def main() -> None:
             or not all(observed[d["name"]]["status"] == "protected"
                        and observed[d["name"]]["reasons"] == ["kernel_read_only"] for d in found)):
         raise SystemExit(f"unexpected disk protection: {dest}")
+    raids = [json.loads(line.removeprefix("NASFLOE_RAID_EMPTY "))
+             for line in log.splitlines() if line.startswith("NASFLOE_RAID_EMPTY ")]
+    if raids != [{"schema": 1, "read_only_api": True, "arrays": []}]:
+        raise SystemExit(f"unexpected RAID status on a non-RAID boot: {dest}")
     for line in log.splitlines():
         if line.startswith("NASFLOE_BOOT_MEM"):
             print(line)
