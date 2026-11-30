@@ -18,6 +18,10 @@ ip link set eth0 up
 udhcpc -i eth0 -n -q -t 3 -T 2
 ip -4 addr show dev eth0 | grep 'inet 10.0.2.15/24'
 ip -4 route show dev eth0 | grep '^10\.0\.2\.0/24 '
+out=$(nasfloectl disks --json)
+printf 'NASFLOE_DISKS %s\n' "$out"
+# The only exposed CLI operation is observation.
+if nasfloectl disks wipe >/dev/null 2>&1; then exit 1; fi
 sleep 3
 awk '/^(MemTotal|MemAvailable|Cached|Slab|SReclaimable|KernelStack|PageTables):/ {print "NASFLOE_BOOT_MEM", $1, $2, $3}' /proc/meminfo
 echo NASFLOE_BOOT_OK

@@ -1,1 +1,1 @@
-# Keep Buildroot itself unmodified.
+include $(sort $(wildcard $(BR2_EXTERNAL_NASFLOE_PATH)/package/*/*.mk))

@@ -2,6 +2,8 @@
 """Smoke test stock init, locked root, and DHCP on a non-forwarding QEMU NIC."""
 import argparse
 import gzip
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -29,13 +31,27 @@ def main() -> None:
         with initrd.open("xb") as out, rootfs.open("rb") as base:
             shutil.copyfileobj(base, out)
             out.write(gzip.compress(overlay, mtime=0))
+        drives, fixtures = [], []
+        expected = {"nasfloe-observe-a": 8 << 20, "nasfloe-observe-b": 16 << 20}
+        for i, (serial, size) in enumerate(expected.items()):
+            disk = Path(scratch) / f"fixture-{i}.img"
+            with disk.open("xb") as f:
+                f.truncate(size)
+            with disk.open("rb") as f:
+                fixtures.append((disk, hashlib.file_digest(f, "sha256").hexdigest()))
+            drives.extend(["-drive", f"if=none,id=d{i},file={disk},format=raw,readonly=on",
+                           "-device", f"virtio-blk-pci,drive=d{i},serial={serial}"])
         result = subprocess.run(
             [qemu, "-machine", "q35,accel=tcg", "-m", str(ns.ram), "-smp", "2",
              "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
              "-nic", "user,model=virtio-net-pci,restrict=on", "-no-reboot",
-             "-kernel", str(kernel), "-initrd", str(initrd), "-append", "console=ttyS0"],
+             "-kernel", str(kernel), "-initrd", str(initrd), "-append", "console=ttyS0"] + drives,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45,
         )
+        for disk, digest in fixtures:
+            with disk.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                    raise SystemExit("read-only fixture contents changed")
     log = result.stdout.decode("utf-8", errors="replace")
     dest = IMAGE_DIR.parent / "test-logs" / f"boot-{ns.ram}MiB.log"
     dest.parent.mkdir(exist_ok=True)
@@ -43,6 +59,18 @@ def main() -> None:
     if (result.returncode or log.splitlines().count("NASFLOE_BOOT_OK") != 1
             or "NASFLOE_BOOT_FAILED" in log):
         raise SystemExit(f"boot smoke failed: {dest}")
+    samples = [line.removeprefix("NASFLOE_DISKS ") for line in log.splitlines()
+               if line.startswith("NASFLOE_DISKS ")]
+    if len(samples) != 1:
+        raise SystemExit(f"expected one disk inventory: {dest}")
+    inventory = json.loads(samples[0])
+    found = [d for d in inventory["devices"] if d["serial"] in expected]
+    if (inventory["schema"] != 1 or not inventory["read_only_api"]
+            or len(found) != len(expected)
+            or len({d["diskseq"] for d in found}) != len(expected)
+            or {d["serial"]: d["capacity_bytes"] for d in found} != expected
+            or not all(d["kernel_read_only"] and not d["holders"] for d in found)):
+        raise SystemExit(f"unexpected disk inventory: {dest}")
     for line in log.splitlines():
         if line.startswith("NASFLOE_BOOT_MEM"):
             print(line)

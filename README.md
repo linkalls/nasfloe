@@ -20,6 +20,7 @@ Actions, or hosted compute are required to run the test.
 
 ```sh
 ./scripts/build-image.sh                       # out/images/{bzImage,rootfs.cpio.gz}
+# Inside the development VM (local, read-only): nasfloectl disks --json
 ./scripts/build-image.sh legal-info            # out/legal-info/
 python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/qemu_boot.py --ram 64
@@ -34,6 +35,9 @@ checks degraded reads and writes, replaces that member, waits for rebuild, and
 boots a second VM with only the surviving and replacement disks. It compares
 a SHA-256 checksum across the two boots; no real hot-unplug is implied.
 Guest logs are written under `out/test-logs/`.
+Use Python 3.11 or later for the host tests. If retaining an output directory
+from a previous checkout, refresh the development config with
+`./scripts/build-image.sh nasfloe_qemu_x86_64_defconfig` before rebuilding.
 
 `--ram` accepts 64/128/256/512/1024/2048 MiB. The separate boot smoke test
 uses stock init and isolated DHCP; the default root account is locked.
@@ -41,6 +45,7 @@ Passing the RAID fixture does not establish the idle RAM or SMB requirements.
 The 128 MiB minimum, 64 MiB idle, and 100 MiB core are **targets**, not claims.
 See [first measurements](docs/first-validation.md), [roadmap](ROADMAP.md),
 and [architecture](docs/architecture.md).
+[Product release gates](docs/product-readiness.md) separate verified behavior from work still needed before real use.
 
 The Nasfloe-authored source is Apache-2.0. Built images contain third-party
 components under separate licenses; see [third-party compliance](docs/third-party.md).

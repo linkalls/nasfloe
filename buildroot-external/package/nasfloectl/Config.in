@@ -1,0 +1,6 @@
+config BR2_PACKAGE_NASFLOECTL
+	bool "nasfloectl"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	help
+	  Local read-only Linux block device inventory. No network
+	  listener and no storage mutation commands.

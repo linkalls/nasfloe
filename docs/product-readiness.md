@@ -1,0 +1,31 @@
+# Product release gates
+
+Nasfloe builds and runs as a QEMU development image. Do not store irreplaceable
+data on it or install it on a production machine. A RAID mirror is not a backup.
+
+| Gate | Required evidence |
+| --- | --- |
+| Install and boot | Reproducible UEFI image, two physical x86-64 systems booted from different media, verified install and reboot. Cancelling install leaves existing data untouched. |
+| Disk safety | Startup-disk and mounted-device protection across partitions, MD and device mapper; fail-closed errors for unidentifiable devices; explicit destructive confirmation; identity and state revalidated at execution. |
+| RAID and data integrity | Create/import/replace RAID1, forced interruption during resync, degraded boot and data checksums after repair. Test with virtual fixtures first and expendable disks only after approval. |
+| Share files | Default-deny, per-user SMB3 access; read, write and rename from two clients; permission isolation and persistence after reboot, no accidental anonymous access. |
+| Day-two operations | Disk-health and degradation alerts, backup and restore to an independent disk, versioned settings and authenticated updates with rollback. |
+| Release | Clean independent build, image checksums and signature, dependency and license records, documented install/restore and known limitations. |
+
+## What is safe to try now
+
+The current block inventory script is read-only. The CLI's `disks --json`
+reads kernel sysfs only. It does not open block special files, create or format
+arrays, mount filesystems, grant authorization or serve a network endpoint. It
+reports the whole block objects Linux exposes, including virtual and logical
+devices. JSON schema 1 contains capacity in bytes (kernel 512-byte sectors times
+512), major/minor and the kernel's disk sequence number, access flags and
+optional model, serial, WWID and holder names. Identifiers reported by the
+kernel or hardware are observations, not an authorization token. Do not
+publish log output containing your serial numbers or WWIDs.
+
+A device change may make a scan fail. Retrying produces a new snapshot, not
+a guarantee that the disk has stayed present or that it is safe to use.
+An absent holder, a writable flag, and an absent WWID are never clearance to
+format a disk. The installer and future privileged worker must make their own
+positive checks and reject ambiguous storage layouts.
