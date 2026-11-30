@@ -92,7 +92,11 @@ without the source RAID members, but is not a product backup feature.
 
 The [clean-install fixture](installer-validation.md) writes only to a blank,
 same-size disposable disk and checks that it boots separately through UEFI.
-No physical installer or persistent settings are available yet.
+The CLI also exposes a [read-only target preview](installer-validation.md#read-only-target-preview)
+that refuses stale disk identities and identifies disks with existing
+kernel-visible partitions. It does not start an installation or determine
+that an unmarked disk is empty. No physical installer or persistent
+settings are available yet.
 
 ### Update signature preflight
 

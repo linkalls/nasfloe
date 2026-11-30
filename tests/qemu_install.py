@@ -2,6 +2,7 @@
 """Test clean image installation on disposable QEMU disk files only."""
 import argparse
 import gzip
+import json
 import os
 import shutil
 import stat
@@ -41,6 +42,25 @@ def installer_boot(qemu: str, ram: int, initramfs: Path, mode: str,
     dest = IMAGE_DIR.parent / "test-logs" / f"install-{ram}MiB-{mode}.log"
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(log)
+    if mode == "preview":
+        reads = {"source": ["existing_partition", "kernel_read_only"], "target": []}
+        for role, reasons in reads.items():
+            prefix = f"NASFLOE_PREVIEW_{role} "
+            rows = [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+            if len(rows) != 1:
+                raise RuntimeError(f"missing installer preview for {role}: {dest}")
+            row = json.loads(rows[0])
+            devices = row["selection"]["devices"]
+            if (row["install_allowed"] is not False or row["boot_media_verified"] is not False
+                    or row["signature_scan_performed"] is not False
+                    or row["observed_protection_reasons"] != reasons or len(devices) != 1
+                    or devices[0]["capacity_bytes"] != size
+                    or devices[0]["serial"] != f"nf-install-{'media' if role == 'source' else role}"):
+                raise RuntimeError(f"unsafe or incorrect preview for {role}: {dest}")
+        if (r.returncode or log.splitlines().count("NASFLOE_PREVIEW_PARTITION_REFUSED") != 1
+                or "NASFLOE_INSTALL_FAILED" in log):
+            raise RuntimeError(f"installer preview failed: {dest}")
+        return
     found = [s for s in log.splitlines() if s.startswith("NASFLOE_INSTALL_")]
     if r.returncode or found != [markers[mode]]:
         raise RuntimeError(f"installer {mode} stage failed: {dest}")
@@ -87,7 +107,8 @@ def main() -> None:
                 f.write(marker)
         guard_sha, empty_sha, occupied_sha = map(checksum, (guard, pristine, occupied))
         for mode, target, expected in (
-                ("cancel", pristine, empty_sha), ("occupied", occupied, occupied_sha),
+                ("preview", pristine, empty_sha), ("cancel", pristine, empty_sha),
+                ("occupied", occupied, occupied_sha),
                 ("approve", pristine, staged)):
             variables = tmp / f"vars-{mode}.fd"
             shutil.copyfile(args.ovmf_vars, variables)

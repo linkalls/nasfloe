@@ -23,7 +23,7 @@ media=
 size=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
-        nf_install=approve|nf_install=cancel|nf_install=occupied) plan=${arg#*=} ;;
+        nf_install=approve|nf_install=cancel|nf_install=occupied|nf_install=preview) plan=${arg#*=} ;;
         nf_zero=*) blank=${arg#*=} ;;
         nf_media=*) media=${arg#*=} ;;
         nf_sectors=*) size=${arg#*=} ;;
@@ -55,6 +55,31 @@ digest() {
     printf '%s\n' "${sum%% *}"
 }
 [ "$(digest "$source")" = "$media" ]
+if [ "$plan" = preview ]; then
+    src_sys="/sys/block/${source##*/}"
+    dst_sys="/sys/block/${target##*/}"
+    for pair in "source $src_sys" "target $dst_sys"; do
+        set -- $pair
+        dev=$(cat "$2/dev")
+        seq=$(cat "$2/diskseq")
+        out=$(nasfloectl install-preview --json "$dev" "$seq")
+        printf 'NASFLOE_PREVIEW_%s %s\n' "$1" "$out"
+        if nasfloectl install-preview --json "$dev" "$((seq + 1))" >/tmp/preview-stale 2>/dev/null; then
+            exit 1
+        fi
+        [ ! -s /tmp/preview-stale ]
+    done
+    for p in "$src_sys"/*; do
+        [ -f "$p/partition" ] || continue
+        if nasfloectl install-preview --json "$(cat "$p/dev")" "$(cat "$src_sys/diskseq")" >/tmp/preview-partition 2>/dev/null; then
+            exit 1
+        fi
+        [ ! -s /tmp/preview-partition ]
+        echo NASFLOE_PREVIEW_PARTITION_REFUSED
+        exit 0
+    done
+    exit 1
+fi
 if [ "$plan" = cancel ]; then
     echo NASFLOE_INSTALL_CANCELLED
     exit 0

@@ -91,6 +91,14 @@ fn mark(g: &Graph, findings: &mut Findings, first: Id, why: &'static str) {
     }
 }
 
+fn flag_existing_partitions(g: &Graph, findings: &mut Findings) {
+    for (dev, node) in g {
+        if node.partition {
+            mark(g, findings, *dev, "existing_partition");
+        }
+    }
+}
+
 fn classify(g: &Graph, mounts: &str) -> io::Result<(Findings, bool, bool)> {
     let mut findings = Findings::new();
     let mut root_seen = false;
@@ -126,6 +134,7 @@ fn classify(g: &Graph, mounts: &str) -> io::Result<(Findings, bool, bool)> {
         if !node.holders.is_empty() { mark(g, &mut findings, *dev, "active_holder_backing"); }
         if node.read_only { mark(g, &mut findings, *dev, "kernel_read_only"); }
     }
+    flag_existing_partitions(g, &mut findings);
     Ok((findings, root_block_seen, unresolved_block_mount))
 }
 
@@ -174,7 +183,15 @@ fn swap_id(path: &Path) -> Option<Id> {
     ))
 }
 
-pub fn run(out: &mut impl Write) -> io::Result<()> {
+struct Snapshot {
+    graph: Graph,
+    findings: Findings,
+    root_block: bool,
+    unresolved_mount: bool,
+    unresolved_swap: bool,
+}
+
+fn snapshot() -> io::Result<Snapshot> {
     let sys = Path::new("/sys/class/block");
     let proc = "/proc/self/mountinfo";
     let mounts = fs::read_to_string(proc)?;
@@ -187,6 +204,11 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         || (swaps, unresolved_swap) != swap_snapshot()? {
         return Err(invalid("block topology, mounts or swap changed during scan"));
     }
+    Ok(Snapshot { graph: g, findings: found, root_block, unresolved_mount: unresolved, unresolved_swap })
+}
+
+pub fn run(out: &mut impl Write) -> io::Result<()> {
+    let Snapshot { graph: g, findings: found, root_block, unresolved_mount: unresolved, unresolved_swap } = snapshot()?;
     // No firmware provenance, storage signature scan, namespace exclusivity
     // or destructive worker yet. Even an unmarked disk is unassessed.
     write!(out, "{{\"schema\":1,\"read_only_api\":true,\"mutations_authorized\":false,\"boot_media_verified\":false,\"mounted_root_block_observed\":{root_block},\"unresolved_block_mount\":{unresolved},\"unresolved_active_swap\":{unresolved_swap},\"devices\":[")?;
@@ -204,6 +226,47 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         write!(out, "]}}")?;
     }
     writeln!(out, "]}}")
+}
+
+fn select(s: &Snapshot, dev: Id, seq: u64, disk: &super::Device) -> io::Result<()> {
+    let node = s.graph.get(&dev).ok_or_else(|| invalid("unknown disk identity"))?;
+    if node.partition || node.generation != Some(seq) || (disk.major, disk.minor) != dev
+        || disk.diskseq != seq || node.read_only != disk.read_only || node.name != disk.name
+    {
+        return Err(invalid("disk identity changed or is not a whole disk"));
+    }
+    Ok(())
+}
+
+// A diagnostic only. No open of /dev, stage, confirmation, or format path.
+pub fn preview(out: &mut impl Write, requested: &str, generation: &str) -> io::Result<()> {
+    let dev = id(requested)?;
+    let seq = number::<u64>(generation, "disk sequence number")?;
+    if seq == 0 { return Err(invalid("disk sequence number")); }
+    let first = snapshot()?;
+    let node = first.graph.get(&dev).filter(|n| !n.partition && n.generation == Some(seq))
+        .ok_or_else(|| invalid("unknown or stale whole-disk identity"))?;
+    let disk = super::device(&Path::new("/sys/block").join(&node.name), node.name.clone())?;
+    select(&first, dev, seq, &disk)?;
+    let s = snapshot()?;
+    let disk_again = super::device(&Path::new("/sys/block").join(&node.name), node.name.clone())?;
+    if first.graph != s.graph || first.findings != s.findings
+        || first.root_block != s.root_block || first.unresolved_mount != s.unresolved_mount
+        || first.unresolved_swap != s.unresolved_swap || disk != disk_again {
+        return Err(invalid("disk state changed during preview"));
+    }
+    write!(out, "{{\"schema\":1,\"read_only_api\":true,\"install_allowed\":false,\"boot_media_verified\":false,\"signature_scan_performed\":false,\"unresolved_block_mount\":{},\"unresolved_active_swap\":{},\"observed_protection_reasons\":[",
+        s.unresolved_mount, s.unresolved_swap)?;
+    for (i, reason) in s.findings.get(&dev).into_iter().flatten().enumerate() {
+        if i > 0 { write!(out, ",")?; }
+        json_string(out, reason)?;
+    }
+    write!(out, "],\"selection\":")?;
+    // Keep the existing inventory format and escaping for device details.
+    let mut inventory = Vec::new();
+    super::render(&mut inventory, &[disk])?;
+    out.write_all(inventory.strip_suffix(b"\n").ok_or_else(|| invalid("preview inventory"))?)?;
+    writeln!(out, "}}")
 }
 
 #[cfg(test)]
@@ -230,6 +293,9 @@ mod tests {
         assert!(root && !uncertain);
         for d in [a,b,md,dm] { assert!(f[&d].contains("mounted_root_backing")); }
         assert!(f[&boot].contains("mounted_boot_path_backing"));
+        assert!(f[&boot].contains("existing_partition"));
+        assert!(f[&a].contains("existing_partition"));
+        assert!(!f[&b].contains("existing_partition"));
         assert!(!f.contains_key(&spare));
     }
 

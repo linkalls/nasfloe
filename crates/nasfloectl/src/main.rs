@@ -139,6 +139,9 @@ fn main() {
     let mut out = io::stdout().lock();
     let result = if args == ["serve-local"] {
         local::serve(collect)
+    } else if let [cmd, flag, id, seq] = args.as_slice() {
+        if cmd != "install-preview" || flag != "--json" { usage(); }
+        protection::preview(&mut out, id.to_str().unwrap_or_else(|| usage()), seq.to_str().unwrap_or_else(|| usage()))
     } else {
         let (kind, via_local) = match args.as_slice() {
             [cmd, flag] if flag == "--json" => (cmd, false),
@@ -164,7 +167,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl serve-local");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 

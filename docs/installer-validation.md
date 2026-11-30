@@ -32,3 +32,26 @@ partition preservation, trusted discovery of the disk used to boot,
 persistent settings, administrator enrollment, or in-OS updates.
 Real devices require those checks before exposing a write path. Never use a
 missing partition table or device name alone as permission to erase.
+
+## Read-only target preview
+
+`nasfloectl disks --json` shows each device's `major`, `minor` and
+`diskseq`. Use the three values from that same boot to preview one whole
+disk, for example:
+
+```sh
+nasfloectl install-preview --json 252:16 3
+```
+
+The preview reports identity, capacity and observed protection reasons.
+It rejects partition nodes, an absent device or stale disk sequence
+number. A kernel-visible partition adds the `existing_partition`
+protection reason to its backing disk even if nothing is mounted.
+The guest preview test checks a GPT source and a blank target, rejects
+stale identities and partition nodes, and verifies every virtual disk is
+unchanged before continuing to the separate test-only write cases.
+
+This command cannot start an installation and is not served remotely.
+It does not establish firmware boot provenance, detect on-disk signatures
+or establish exclusive ownership. `install_allowed` is always false.
+An empty reason list is not evidence that a disk is blank or safe to erase.
