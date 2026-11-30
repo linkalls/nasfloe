@@ -7,9 +7,9 @@ Buildroot, not a management layer on a general-purpose distribution. The
 project's core will remain open source and free of artificial storage limits,
 cloud accounts, telemetry, advertising, and license keys.
 
-**Development prototype. Never run the fixture against real storage.** The
-current source builds a kernel and compressed initramfs; these are not a UEFI
-installer, persistent NAS, or production release.
+**Development prototype. Never run the fixtures against real storage.**
+The development outputs are a kernel, a compressed initramfs and a
+RAM-only UEFI boot image. There is no installer or persistent NAS yet.
 
 ## Build and verify
 
@@ -20,12 +20,24 @@ Actions, or hosted compute are required to run the test.
 
 ```sh
 ./scripts/build-image.sh                       # out/images/{bzImage,rootfs.cpio.gz}
+./scripts/build-uefi.sh                        # out/images/nasfloe-x86_64-uefi.img
 # Inside the development VM (local, read-only): nasfloectl disks --json
 ./scripts/build-image.sh legal-info            # out/legal-info/
 python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/qemu_boot.py --ram 64
 python3 tests/qemu_raid1.py --ram 256
 ```
+
+For an optional disk-boot check, use the non-Secure-Boot x86-64 OVMF code
+and matching variables template installed on the build host:
+
+```sh
+python3 tests/qemu_uefi.py --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+The test boots a copy of the GPT disk through firmware, without using QEMU's
+`-kernel` or `-initrd` options. Nothing is flashed, and the UEFI image is
+not an installer or intended to preserve system settings.
 
 The QEMU harness creates three disposable sparse files, never accepts block
 devices, and does not give the guest a host network interface. Its test-only
@@ -46,6 +58,7 @@ The 128 MiB minimum, 64 MiB idle, and 100 MiB core are **targets**, not claims.
 See [first measurements](docs/first-validation.md), [roadmap](ROADMAP.md),
 and [architecture](docs/architecture.md).
 [Product release gates](docs/product-readiness.md) separate verified behavior from work still needed before real use.
+[UEFI validation](docs/uefi-validation.md) records the tested RAM configurations.
 
 The Nasfloe-authored source is Apache-2.0. Built images contain third-party
 components under separate licenses; see [third-party compliance](docs/third-party.md).

@@ -14,7 +14,7 @@ data on it or install it on a production machine. A RAID mirror is not a backup.
 
 ## What is safe to try now
 
-The current block inventory script is read-only. The CLI's `disks --json`
+The current block inventory CLI is read-only. The CLI's `disks --json`
 reads kernel sysfs only. It does not open block special files, create or format
 arrays, mount filesystems, grant authorization or serve a network endpoint. It
 reports the whole block objects Linux exposes, including virtual and logical
@@ -23,6 +23,10 @@ devices. JSON schema 1 contains capacity in bytes (kernel 512-byte sectors times
 optional model, serial, WWID and holder names. Identifiers reported by the
 kernel or hardware are observations, not an authorization token. Do not
 publish log output containing your serial numbers or WWIDs.
+
+The development image ships without an enabled login or administrator account.
+The QEMU fixture invokes the CLI from a test-only boot hook. First-boot
+administrator enrollment and any remote management are separate release work.
 
 A device change may make a scan fail. Retrying produces a new snapshot, not
 a guarantee that the disk has stayed present or that it is safe to use.

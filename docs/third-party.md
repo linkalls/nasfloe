@@ -1,7 +1,8 @@
 # Third-party components
 
 Apache-2.0 covers this project's original code, not the bundled Linux kernel,
-BusyBox, mdadm, e2fsprogs, musl, toolchain, or other third-party code. Their
+BusyBox, mdadm, e2fsprogs, musl, Rust standard library, GRUB or other
+third-party code. Their
 upstream licenses and accompanying notices apply. The Buildroot archive is
 not vendored in this repo.
 
