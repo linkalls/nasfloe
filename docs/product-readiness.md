@@ -94,7 +94,9 @@ inputs without applying them. The OS still cannot apply or roll back updates.
 ### Two-slot boot-load fallback
 
 The [A/B boot fixture](ab-fixture.md) boots B if GRUB cannot load A. It does
-not implement signed installation, trial boots or rollback after a kernel hang.
+not implement signed installation or automatic recovery after a kernel hang.
+A separate trial test forces an early B kernel panic, then verifies the
+following two boots select A; boot-good promotion is not implemented.
 
 The same fixture verifies that a separate ext4 state partition keeps a
 settings file across a slot change. It does not yet persist stock OS
