@@ -57,6 +57,7 @@ def main() -> None:
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(log)
     if (result.returncode or log.splitlines().count("NASFLOE_BOOT_OK") != 1
+            or log.splitlines().count("NASFLOE_LOCAL_OBSERVATION_OK") != 1
             or "NASFLOE_BOOT_FAILED" in log):
         raise SystemExit(f"boot smoke failed: {dest}")
     samples = [line.removeprefix("NASFLOE_DISKS ") for line in log.splitlines()

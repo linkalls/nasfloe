@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+mod local;
 mod protection;
 mod raid;
 
@@ -125,18 +126,36 @@ fn render(out: &mut impl Write, devices: &[Device]) -> io::Result<()> {
     writeln!(out, "]}}")
 }
 
+fn collect(kind: local::Report, out: &mut impl Write) -> io::Result<()> {
+    match kind {
+        local::Report::Disks => inventory(Path::new("/sys/block")).and_then(|d| render(out, &d)),
+        local::Report::Protection => protection::run(out),
+        local::Report::Raid => raid::run(Path::new("/sys/block"), out),
+    }
+}
+
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let mut out = io::stdout().lock();
-    let result = if args == ["disks", "--json"] {
-        inventory(Path::new("/sys/block")).and_then(|d| render(&mut out, &d))
-    } else if args == ["protection", "--json"] {
-        protection::run(&mut out)
-    } else if args == ["raid", "--json"] {
-        raid::run(Path::new("/sys/block"), &mut out)
+    let result = if args == ["serve-local"] {
+        local::serve(collect)
     } else {
-        eprintln!("Usage: nasfloectl <disks|protection|raid> --json");
-        std::process::exit(2);
+        let (kind, via_local) = match args.as_slice() {
+            [cmd, flag] if flag == "--json" => (cmd, false),
+            [cmd, flag, transport] if flag == "--json" && transport == "--local" => (cmd, true),
+            _ => usage(),
+        };
+        let kind = match kind.to_str() {
+            Some("disks") => local::Report::Disks,
+            Some("protection") => local::Report::Protection,
+            Some("raid") => local::Report::Raid,
+            _ => usage(),
+        };
+        if via_local {
+            local::request(kind, &mut out)
+        } else {
+            collect(kind, &mut out)
+        }
     };
     if let Err(e) = result {
         eprintln!("Storage report unavailable: {e}");
@@ -144,14 +163,19 @@ fn main() {
     }
 }
 
+fn usage() -> ! {
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl serve-local");
+    std::process::exit(2);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new(label: &str) -> Self {
+        pub(super) fn new(label: &str) -> Self {
             let p = std::env::temp_dir().join(format!("nasfloe-{}-{label}", std::process::id()));
             fs::create_dir(&p).unwrap();
             Self(p)

@@ -24,6 +24,28 @@ out=$(nasfloectl protection --json)
 printf 'NASFLOE_PROTECTION %s\n' "$out"
 out=$(nasfloectl raid --json)
 printf 'NASFLOE_RAID_EMPTY %s\n' "$out"
+# Root uses the same live reports through the optional local socket.
+[ ! -e /run/nasfloe-local ]
+nasfloectl serve-local &
+server=$!
+for _ in 1 2 3; do
+  [ -S /run/nasfloe-local/observe.sock ] && break
+  sleep 1
+done
+ls -ld /run/nasfloe-local | grep '^drwx------ '
+ls -ld /run/nasfloe-local/observe.sock | grep '^srw------- '
+for report in disks protection raid; do
+  [ "$(nasfloectl "$report" --json)" = "$(nasfloectl "$report" --json --local)" ]
+done
+if nasfloectl serve-local >/dev/null 2>&1; then exit 1; fi
+[ "$(su -s /bin/sh nobody -c 'id -u')" = 65534 ]
+if su -s /bin/sh nobody -c 'nasfloectl disks --json --local >/tmp/unpriv-report 2>/tmp/unpriv-error'; then exit 1; fi
+[ ! -s /tmp/unpriv-report ]
+grep 'Permission denied' /tmp/unpriv-error
+if nasfloectl disks wipe --local >/dev/null 2>&1; then exit 1; fi
+nasfloectl raid --json --local >/dev/null
+kill "$server"
+echo NASFLOE_LOCAL_OBSERVATION_OK
 # The CLI exposes observation only.
 if nasfloectl disks wipe >/dev/null 2>&1; then exit 1; fi
 sleep 3

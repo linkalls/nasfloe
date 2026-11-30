@@ -110,3 +110,32 @@ Signed staging to inactive B is now exercised on a temporary host image.
 The verifier rejects invalid inputs without changing that image, and the
 staged payload boots through UEFI. This does not expose or enable an in-OS
 update command.
+
+### Opt-in local administration reports
+
+On a development console with a root shell, start `nasfloectl serve-local`
+in the foreground. From another root shell, request a live report:
+
+```sh
+nasfloectl disks --json --local
+nasfloectl protection --json --local
+nasfloectl raid --json --local
+```
+
+The service is not started by init. It binds a Unix socket only, in a new
+root-private directory (`0700`) with socket mode `0600`. The kernel enforces
+the local access check. It exposes the same three read-only collectors as
+the direct CLI, with no command execution, write operations, or TCP listener.
+It does not grant a root login, change direct CLI permissions, or provide
+a web login or remote access.
+
+The runtime path is `/run/nasfloe-local`. The service refuses to reuse any
+existing path instead of unlinking a potentially active socket. To restart
+in the same boot, first stop the old process and verify that this is its
+private, root-owned runtime directory, then remove only its socket and use
+`rmdir` on the directory. Reboot resets the volatile path.
+
+The guest smoke test checks the exact permissions, three live reports against
+the direct CLI, a rejected second listener, and denial for the local
+unprivileged `nobody` account. It uses read-only virtual disks and verifies
+their checksums afterward. This is not the planned browser-facing daemon.
