@@ -55,3 +55,34 @@ This command cannot start an installation and is not served remotely.
 It does not establish firmware boot provenance, detect on-disk signatures
 or establish exclusive ownership. `install_allowed` is always false.
 An empty reason list is not evidence that a disk is blank or safe to erase.
+
+## Firmware boot-option diagnostics
+
+`nasfloectl firmware-boot --json` reads UEFI `BootCurrent` and the selected
+`Boot####` from Linux efivarfs. It does not mount efivarfs, change a
+variable, open any block device, or expose a network endpoint. If access
+is unavailable, it reports that explicitly. A single GPT Hard Drive node
+in a single path can yield a partition GUID and LBA geometry as a **hint**.
+Duplicate nodes, alternate paths, non-GPT entries and malformed data do not
+produce a hint.
+
+This is **not** boot-media verification: a firmware entry may only identify
+a controller/device or chainload another disk. Cloned images may share
+partition GUIDs. No hint is resolved to a Linux disk or fed into installer
+authorization; `boot_media_verified` and `mutations_authorized` remain
+false. EFI variables should not be trusted as an authenticated disk
+identity. See the [UEFI boot manager specification](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html),
+[device path specification](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html),
+and [Linux efivarfs format](https://kernel.org/doc/html/v6.14/filesystems/efivarfs.html).
+
+```sh
+python3 tests/qemu_firmware.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+With fresh OVMF variables, the disposable image boots through SATA and
+reports `Boot0001`, but that entry does not identify a unique GPT
+partition. The test checks the unavailable state before a read-only
+efivarfs mount, checks the observed entry afterward, and verifies the
+virtual disk is unchanged. The GPT decoding path is covered by Rust test
+vectors, not verified on physical firmware.
