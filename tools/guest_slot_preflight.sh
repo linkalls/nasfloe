@@ -86,7 +86,7 @@ slot_devices() {
         END {
             if (NR != 5 || slot[1] == "" || slot[2] == "" || slot[3] == "" || slot[4] == "")
                 exit 1
-            print disk, seq, slot[2], slot[3]
+            print disk, seq, slot[2], slot[3], slot[4]
         }'
 }
 
@@ -100,6 +100,8 @@ usage() {
     exit 2
 }
 
+update_context=false
+if [ "$1" = --update-context ]; then update_context=true; shift; fi
 source=guest
 root=
 case $# in
@@ -131,6 +133,11 @@ case "$slot" in
     A) other=B; active_dev=$3; inactive_dev=$4; active_num=2; inactive_num=3 ;;
     B) other=A; active_dev=$4; inactive_dev=$3; active_num=3; inactive_num=2 ;;
 esac
+if [ "$update_context" = true ]; then
+    # Private interface to guest_update_preflight.sh, including state identity.
+    printf '%s %s %s %s %s %s %s\n' "$1" "$2" "$slot" "$active_dev" "$other" "$inactive_dev" "$5"
+    exit 0
+fi
 printf '{"schema":1,"source":"%s","status":"observed","disk":{"dev":"%s","diskseq":"%s"},' "$source" "$1" "$2"
 printf '"active":{"slot":"%s","partition":%s,"dev":"%s"},' "$slot" "$active_num" "$active_dev"
 printf '"inactive":{"slot":"%s","partition":%s,"dev":"%s"},"mutations_authorized":false}\n' "$other" "$inactive_num" "$inactive_dev"

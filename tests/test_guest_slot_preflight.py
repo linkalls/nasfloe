@@ -10,7 +10,7 @@ import unittest
 UTILITY = Path(__file__).resolve().parents[1] / "tools" / "guest_slot_preflight.sh"
 
 
-class GuestSlotPreflightTest(unittest.TestCase):
+class GuestSlotFixture(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -45,6 +45,8 @@ class GuestSlotPreflightTest(unittest.TestCase):
     def boot(self, slot):
         self.cmdline.write_text(f"console=ttyS0 nasfloe_boot=uefi-disk nasfloe_slot={slot}\n")
 
+
+class GuestSlotPreflightTest(GuestSlotFixture):
     def check(self, status, env=None):
         result = subprocess.run(
             ["sh", str(UTILITY), "--fixture-root", str(self.root)],

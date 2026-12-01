@@ -112,3 +112,62 @@ serial report on the A boot and again after the harness breaks A's FAT boot
 sector to force B fallback. The boot helper compares the whole disposable
 disk before and after each boot. The harness checks that the source image
 is unchanged.
+
+## Offline signed bundle check inside the development guest
+
+The guest entry point is `sh /path/to/guest_update_preflight.sh BUNDLE_DIR`.
+Place `guest_slot_preflight.sh` and the compiled `guest_update_verify` beside
+it. The QEMU test injects all three into the initramfs. On x86_64 Linux,
+the test builds the verifier using a C compiler and the static OpenSSL libcrypto
+link flags reported by pkg-config.
+The normal Nasfloe image build does not install these tools.
+
+The fixture supplies a pinned 32-byte raw Ed25519 public key in
+`/etc/nasfloe/update.pub` and mounts the observed state partition at
+`/nasfloe-state` with ext4 options `ro,noload`. The gateway checks the mount's
+device number, filesystem type, root, read-only flags and nested mounts.
+It compares the slot and mount observations again after verification.
+The committed record `/nasfloe-state/update-policy` contains these exact
+ASCII lines with a final LF:
+
+```text
+nasfloe-state-v1
+slot=A
+release=9
+```
+
+The bundle directory contains `manifest`, its 64-byte detached Ed25519
+`signature` and a 16 MiB `slot.img`. Sign these exact ASCII bytes, with a final
+LF, replacing the digest with the 64 lowercase hexadecimal SHA-256 digits:
+
+```text
+nasfloe-guest-update-v1
+board=qemu-x86_64
+target=B
+release=10
+size=16777216
+sha256=<payload digest>
+```
+
+The target must match the observed inactive slot. The committed slot must match
+the running marker. Release counters use one to nine canonical decimal digits
+and the signed release must increase. Each input file is read from a single
+read-only regular-file descriptor. Success reports `mutations_authorized=false`.
+The check assumes trusted guest code, kernel observations, committed state,
+and stable local directory ancestry. It establishes neither firmware
+provenance nor protection against restoring an older state partition.
+The report describes the bytes checked during this invocation.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_guest*preflight.py' -v
+# With a built out/images A/B fixture, kernel, initramfs and out/host/sbin/debugfs:
+python3 -B tests/qemu_guest_update_preflight.py
+```
+
+The QEMU harness uses direct kernel boot, supplies the A marker, and reads
+the actual guest sysfs layout and read-only ext4 state. It signs test manifests
+with ephemeral keys and exercises a valid bundle, wrong signer, signed active
+target, truncated slot and incorrect digest. After each invocation it compares
+the SHA-256 of the complete disposable disk with the starting hash, then checks
+the same hash from the host and rechecks the original fixture. The earlier
+UEFI slot-observation test covers marker selection through firmware.
