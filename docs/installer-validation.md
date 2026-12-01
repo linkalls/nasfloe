@@ -50,13 +50,20 @@ XHCI. GRUB loads the test initramfs. The second partition contains the
 complete stock GPT installation payload. Both travel on the same read-only
 virtual USB stick. The installer VM has networking disabled.
 
-The serial prompt identifies the target by its fixture serial and sector
-count. The harness tests cancellation on a blank target and on one with
-data, then tries approving the occupied target. Only the exact answer
-`INSTALL nf-install-target` on a blank, equal-sized, 512-byte-sector
-fixture permits copying. The guest checks the complete payload and blank
-target hashes and requires a separate sentinel disk. The host hashes the
-complete target, sentinel and USB image after every run. With the USB
+The harness generates a target serial for each run. The console displays
+the destination node and requests `INSTALL <serial> <major>:<minor>@<diskseq> <sectors>`.
+The operator must enter that exact line. The harness checks that the prompt
+names its intended serial and capacity before answering. Cancel, empty input,
+the sentinel's serial, or a stale disk sequence leave the disks unchanged.
+Two writable candidates with the same target serial must cause refusal before
+the prompt, even when one is blank and the other holds data.
+
+After confirmation, the guest opens the target and read-only payload and
+rechecks their identities, the sentinel, and target protection checks. It
+copies through those open descriptors only after the entire target matches
+the expected blank hash. The host compares whole-device SHA-256 hashes of
+both target fixtures, the independent writable sentinel, and the USB image
+after each stage, including a guest or prompt failure. With the USB
 detached and fresh OVMF variables, it boots a byte-for-byte copy of the
 installed target alone and checks for the stock serial login. Per-stage
 logs are written under `out/test-logs/install-usb-*`. Add `--larger` to
