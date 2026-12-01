@@ -12,13 +12,15 @@ python3 tests/qemu_install.py --ram 256 \
 ```
 
 The fixture boots its own Linux kernel/initramfs and attaches the Nasfloe
-GPT image read-only. Three separate installer runs cover these cases:
+GPT image read-only. Separate installer runs cover these cases:
 
 1. **Cancel:** No changes to the proposed destination.
 2. **Occupied:** A destination with no partition table but with data near
    the end is rejected. The whole device must match the zero-filled
    fixture checksum, not merely report no filesystem.
-3. **Approve:** Copy the image to a blank, same-size virtual disk and verify
+3. **Native 4 KiB sectors:** Reject a blank target whose logical sector size
+   differs from the 512-byte fixture payload. All disks remain unchanged.
+4. **Approve:** Copy the image to a blank, same-size virtual disk and verify
    the whole resulting disk. The source and an unrelated writable sentinel
    disk must remain byte-identical in every case.
 
@@ -32,6 +34,24 @@ partition preservation, trusted discovery of the disk used to boot,
 persistent settings, administrator enrollment, or in-OS updates.
 Real devices require those checks before exposing a write path. Never use a
 missing partition table or device name alone as permission to erase.
+
+### Larger 512-byte-sector target
+
+Add `--larger` to the fixture command to test a 128 MiB virtual target.
+The host uses the pinned genimage tool to stage a new GPT for that exact
+capacity, with the original ESP bytes and identifiers. It rejects a naive
+file extension, which leaves the backup GPT at the old end and the
+protective MBR size stale. It also rejects the same copy after fixing only
+the MBR size. The test checks both header and partition-array
+CRCs, agreement between both copies, the backup at the last LBA, and an
+unchanged ESP checksum. It repeats these checks on the resulting virtual
+disk and then boots it independently through OVMF.
+
+This is host-side preparation of disposable image files, not on-device
+GPT relocation or a production installer. The guest still copies a
+pre-sized fixture and refuses native 4 KiB logical sectors. It does not
+resize a filesystem or allocate the remaining capacity to user data.
+See the [UEFI GPT specification](https://uefi.org/sites/default/files/resources/UEFI_Spec_Final_2.11.pdf#page=202).
 
 ## Read-only target preview
 

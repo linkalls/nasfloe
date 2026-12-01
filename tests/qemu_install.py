@@ -10,13 +10,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from fixture_gpt import expand_fixture, inspect, reject_naive_copy
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
 from qemu_uefi import checksum, verify_disk_boot
 
 
 def installer_boot(qemu: str, ram: int, initramfs: Path, mode: str,
                    disks: dict[str, Path], blank: bytes, media: bytes,
-                   size: int, code: Path, variables: Path) -> None:
+                   size: int, code: Path, variables: Path, *, label: str) -> None:
     cmd = [
         qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
         "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
@@ -33,13 +34,15 @@ def installer_boot(qemu: str, ram: int, initramfs: Path, mode: str,
         if not stat.S_ISREG(info.st_mode) or info.st_size != size:
             raise RuntimeError("invalid disposable disk fixture")
         opts = ",readonly=on" if role == "media" else ",cache=directsync"
+        geometry = ",logical_block_size=4096,physical_block_size=4096" if (
+            mode == "sector-4k" and role == "target") else ""
         cmd += ["-drive", f"if=none,id={role},file={path},format=raw{opts}",
-                "-device", f"virtio-blk-pci,drive={role},serial=nf-install-{role}"]
+                "-device", f"virtio-blk-pci,drive={role},serial=nf-install-{role}{geometry}"]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=150)
     markers = {"cancel": "NASFLOE_INSTALL_CANCELLED", "occupied": "NASFLOE_INSTALL_OCCUPIED_REJECTED",
-               "approve": "NASFLOE_INSTALL_COPIED"}
+               "approve": "NASFLOE_INSTALL_COPIED", "sector-4k": "NASFLOE_INSTALL_4KN_REJECTED"}
     log = r.stdout.decode("utf-8", errors="replace")
-    dest = IMAGE_DIR.parent / "test-logs" / f"install-{ram}MiB-{mode}.log"
+    dest = IMAGE_DIR.parent / "test-logs" / f"install-{label}{ram}MiB-{mode}.log"
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(log)
     if mode == "preview":
@@ -71,6 +74,8 @@ def main() -> None:
     cli.add_argument("--ram", type=int, choices=(256, 512), default=256)
     cli.add_argument("--ovmf-code", required=True, type=Path)
     cli.add_argument("--ovmf-vars", required=True, type=Path)
+    cli.add_argument("--larger", action="store_true",
+                     help="re-author the stock ESP into a 128 MiB 512-sector image before the fixture copy")
     args = cli.parse_args()
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     rootfs = IMAGE_DIR / "rootfs.cpio.gz"
@@ -93,7 +98,14 @@ def main() -> None:
             shutil.copyfileobj(source, f)
             f.write(gzip.compress(overlay, mtime=0))
         media = tmp / "source.img"
-        shutil.copyfile(image, media)
+        original = checksum(image)
+        if args.larger:
+            expanded = expand_fixture(image, tmp / "gpt", IMAGE_DIR.parent / "host/bin/genimage")
+            reject_naive_copy(image, tmp, expanded.stat().st_size)
+            shutil.copyfile(expanded, media)
+        else:
+            shutil.copyfile(image, media)
+        layout = inspect(media)
         size = media.stat().st_size
         if size == 0 or size % 512:
             raise RuntimeError("invalid source disk length")
@@ -108,19 +120,22 @@ def main() -> None:
         guard_sha, empty_sha, occupied_sha = map(checksum, (guard, pristine, occupied))
         for mode, target, expected in (
                 ("preview", pristine, empty_sha), ("cancel", pristine, empty_sha),
-                ("occupied", occupied, occupied_sha),
+                ("occupied", occupied, occupied_sha), ("sector-4k", pristine, empty_sha),
                 ("approve", pristine, staged)):
             variables = tmp / f"vars-{mode}.fd"
             shutil.copyfile(args.ovmf_vars, variables)
             installer_boot(qemu, args.ram, initramfs, mode,
                            {"media": media, "target": target, "preserve": guard},
-                           empty_sha, staged, size, code, variables)
+                           empty_sha, staged, size, code, variables, label="larger-" if args.larger else "")
             if (checksum(target) != expected or checksum(media) != staged
                     or checksum(guard) != guard_sha):
                 raise RuntimeError(f"unexpected disk writes in stage {mode}")
+        if checksum(image) != original or inspect(pristine) != layout:
+            raise RuntimeError("source image or ESP/GPT metadata changed unexpectedly")
         verify_disk_boot(qemu, args.ram, pristine, args.ovmf_code, args.ovmf_vars,
-                         label="install-target-uefi")
-        print(f"CLEAN INSTALL FIXTURE PASS ram={args.ram}MiB image_sha256={staged.hex()}")
+                         label="install-larger-target-uefi" if args.larger else "install-target-uefi")
+        print(f"CLEAN INSTALL FIXTURE PASS ram={args.ram}MiB target_bytes={size} "
+              f"image_sha256={staged.hex()}")
 
 
 if __name__ == "__main__":

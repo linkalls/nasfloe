@@ -23,7 +23,7 @@ media=
 size=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
-        nf_install=approve|nf_install=cancel|nf_install=occupied|nf_install=preview) plan=${arg#*=} ;;
+        nf_install=approve|nf_install=cancel|nf_install=occupied|nf_install=preview|nf_install=sector-4k) plan=${arg#*=} ;;
         nf_zero=*) blank=${arg#*=} ;;
         nf_media=*) media=${arg#*=} ;;
         nf_sectors=*) size=${arg#*=} ;;
@@ -55,6 +55,19 @@ digest() {
     printf '%s\n' "${sum%% *}"
 }
 [ "$(digest "$source")" = "$media" ]
+logical_sector_size() {
+    cat "/sys/block/${1##*/}/queue/logical_block_size"
+}
+[ "$(logical_sector_size "$source")" = 512 ]
+[ "$(logical_sector_size "$guard")" = 512 ]
+# The fixture payload describes 512-byte logical sectors only.
+if [ "$(logical_sector_size "$target")" != 512 ]; then
+    [ "$plan" = sector-4k ] || exit 1
+    [ "$(logical_sector_size "$target")" = 4096 ] || exit 1
+    echo NASFLOE_INSTALL_4KN_REJECTED
+    exit 0
+fi
+[ "$plan" != sector-4k ]
 if [ "$plan" = preview ]; then
     src_sys="/sys/block/${source##*/}"
     dst_sys="/sys/block/${target##*/}"
