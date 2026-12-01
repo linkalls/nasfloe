@@ -10,6 +10,7 @@ printf 'NASFLOE_FIRMWARE_UNMOUNTED %s\n' "$(nasfloectl firmware-boot --json)"
 modprobe efivarfs
 mount -t efivarfs -o ro efivarfs /sys/firmware/efi/efivars
 printf 'NASFLOE_FIRMWARE_MOUNTED %s\n' "$(nasfloectl firmware-boot --json)"
+printf 'NASFLOE_LOADER_ESP_INITIAL %s\n' "$(nasfloectl loader-esp --json)"
 if grep -Eq '(^| )nasfloe_test_bli=(sata|usb|usb-duplicate)( |$)' /proc/cmdline; then
     need=1
     grep -qw nasfloe_test_bli=usb-duplicate /proc/cmdline && need=2
@@ -50,7 +51,14 @@ if grep -Eq '(^| )nasfloe_test_bli=(sata|usb|usb-duplicate)( |$)' /proc/cmdline;
         else exit 1
         fi
         printf 'NASFLOE_BLI_GPT %s %s %s\n' "$name" "$transport" "$guid"
+        printf 'NASFLOE_BLI_ID %s %s %s\n' "$name" "$(cat "$parent/dev")" "$(cat "$parent/diskseq")"
     done
+    printf 'NASFLOE_LOADER_ESP_SETTLED %s\n' "$(nasfloectl loader-esp --json)"
+    # Simulate one partitioned device that cannot be inspected. Only rename a
+    # devtmpfs entry in the disposable guest; never touch the device contents.
+    mv "/dev/$name" "/dev/$name.nasfloe-test-hidden"
+    printf 'NASFLOE_LOADER_ESP_INCOMPLETE %s\n' "$(nasfloectl loader-esp --json)"
+    mv "/dev/$name.nasfloe-test-hidden" "/dev/$name"
 fi
 umount /sys/firmware/efi/efivars
 umount /dev

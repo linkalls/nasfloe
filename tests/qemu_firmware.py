@@ -64,8 +64,10 @@ def main() -> None:
         label = "firmware-boot" + (f"-{args.loader}" if args.loader else "")
         stages = ("UNMOUNTED", "MOUNTED")
         prefixes = tuple(f"NASFLOE_FIRMWARE_{stage} " for stage in stages)
+        extra = ("NASFLOE_LOADER_ESP_INITIAL ",) + (("NASFLOE_LOADER_ESP_SETTLED ",
+                 "NASFLOE_LOADER_ESP_INCOMPLETE ") if args.loader else ())
         verify_disk_boot(qemu, args.ram, disk, args.ovmf_code, args.ovmf_vars,
-                         label=label, expected=tuple(map(str.encode, prefixes)),
+                         label=label, expected=tuple(map(str.encode, prefixes + extra)),
                          init_marker=b"Run /nasfloe-test/firmware as init process",
                          usb=args.loader in ("usb", "usb-duplicate"),
                          companion=disk if args.loader == "usb-duplicate" else None)
@@ -89,8 +91,22 @@ def main() -> None:
         else:
             assert mounted["status"] == "no_unique_gpt_hint"
             assert mounted["gpt_partition_hint"] is None
+        trace = output.read_text(errors="replace")
+
+        def esp_report(stage):
+            prefix = f"NASFLOE_LOADER_ESP_{stage} "
+            found = re.findall(re.escape(prefix) + r"([^\r\n]+)", trace)
+            assert len(found) == 1, (stage, found)
+            report = json.loads(found[0])
+            assert report["schema"] == 1 and report["read_only_api"] is True
+            assert report["mutations_authorized"] is False
+            assert report["boot_media_verified"] is False
+            return report
+
+        if not args.loader:
+            initial = esp_report("INITIAL")
+            assert initial["status"] == "loader_hint_unavailable" and initial["protected_candidate"] is None
         if args.loader:
-            trace = output.read_text(errors="replace")
             # GRUB emits a string using boot-service+runtime flags and no NV bit.
             values = re.findall(r"NASFLOE_BLI_VAR ([a-f0-9]+)", trace)
             assert len(values) == 1, f"no unique loader variable in {output}"
@@ -107,6 +123,19 @@ def main() -> None:
             assert len({name for name, _ in matches}) == len(matches)
             unique_parent = matches[0][0] if len(matches) == 1 else None
             print(f"LOADER FIXTURE PASS {args.loader} matches={matches} unique_parent={unique_parent}")
+            result = esp_report("SETTLED")
+            incomplete = esp_report("INCOMPLETE")
+            assert incomplete["status"] == "scan_incomplete" and incomplete["protected_candidate"] is None
+            if unique_parent:
+                assert result["status"] == "unique_visible_esp", result
+                ids = re.findall(rf"NASFLOE_BLI_ID {re.escape(unique_parent)} (\d+):(\d+) (\d+)", trace)
+                assert len(ids) == 1
+                major, minor, diskseq = map(int, ids[0])
+                assert result["protected_candidate"] == dict(major=major, minor=minor, diskseq=diskseq, partition=1)
+            else:
+                assert result["status"] == "ambiguous_partition_uuid", result
+                assert result["protected_candidate"] is None
+            print(f"READ-ONLY LOADER ESP PASS {args.loader} {result}")
         print(f"FIRMWARE OBSERVATION PASS ram={args.ram}MiB {json.dumps(mounted)}")
 
 

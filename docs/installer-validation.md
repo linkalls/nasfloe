@@ -121,12 +121,39 @@ a second copy through VirtIO. Both parents have the same partition GUID:
 the fixture deliberately reports no unique match. Both image hashes must
 remain unchanged.
 
-The test knows the exact layout, sector size and expected inventory of its
-disposable images. A physical installer cannot make those assumptions.
-The variable is a separate clue from `BootCurrent`, not authenticated proof
-and never permission to write. Production Linux-side matching and physical
-USB installation remain open. The separate local console below shows this
-clue without binding it to a disk.
+### Read-only loader ESP correlation
+
+`nasfloectl loader-esp --json` is a separate opt-in diagnostic. It
+correlates the [GRUB loader handoff][bli] with the GPT partition type and
+UUID on disks with kernel-visible partitions. It opens whole block nodes
+read-only, verifies major/minor and Linux disk sequence on the opened
+descriptor, and uses the existing [libblkid][blkid] partition parser.
+The partition numbers and geometry must agree with sysfs in 512-byte
+units. It rechecks the match set, kernel inventory, and hint before
+reporting a candidate. The CLI does not mount efivarfs for you.
+
+A single visible match with EFI System Partition type returns
+`unique_visible_esp` and the whole disk major/minor, disk sequence and
+partition number as a **candidate to protect**. An absent hint, missing
+node, unreadable or non-GPT partitioned disk, inconsistent snapshot,
+duplicate UUID (even on a non-ESP), or matching non-ESP returns no
+candidate. This result is never clearance to write to any disk.
+
+Only disk objects and partitions seen by the running kernel are in
+scope. Invisible, not-yet-enumerated, or stale media metadata is not
+excluded by this diagnostic. It does not authenticate the handoff,
+prove both GPT copies agree, or prove which kernel or OS was booted.
+It does not change the installer target preview or authorize storage
+operations. Both `boot_media_verified` and `mutations_authorized`
+remain false. Physical USB installation remains open.
+
+The OVMF fixture separately checks the raw expected GPT entry and the
+CLI's candidate on virtual SATA and USB, refusal to pick either copy
+with a USB/VirtIO duplicate, and no candidate if a partitioned device
+has no visible device node. Both disposable images remain unchanged.
+
+[bli]: https://www.gnu.org/software/grub/manual/grub/html_node/bli_005fmodule.html
+[blkid]: https://www.kernel.org/pub/linux/utils/util-linux/v2.40/libblkid-docs/libblkid-Partitions-probing.html
 
 ```sh
 python3 tests/qemu_firmware.py --ram 256 --loader usb-duplicate \

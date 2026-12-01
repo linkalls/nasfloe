@@ -72,6 +72,11 @@ also shows these protections on a local display. It reports the loader
 partition UUID separately when available and does not infer which physical
 disk booted from it. The scan never opens or writes block devices.
 
+The separate [opt-in loader ESP diagnostic](installer-validation.md#read-only-loader-esp-correlation)
+does use read-only block descriptors to correlate a GRUB hint with visible
+GPT partitions. It identifies a candidate to protect only, rejects ambiguity,
+and never verifies boot provenance or clears a disk for installation.
+
 ### Read-only RAID1 status
 
 `nasfloectl raid --json` reports Linux MD arrays exposed through sysfs. For

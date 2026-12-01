@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 mod firmware;
+mod loader_esp;
 mod local;
 mod protection;
 mod raid;
@@ -144,6 +145,8 @@ fn main() {
         protection::console(&mut out)
     } else if args == ["firmware-boot", "--json"] {
         firmware::run(&mut out)
+    } else if args == ["loader-esp", "--json"] {
+        loader_esp::run(&mut out)
     } else if let [cmd, flag, id, seq] = args.as_slice() {
         if cmd != "install-preview" || flag != "--json" { usage(); }
         protection::preview(&mut out, id.to_str().unwrap_or_else(|| usage()), seq.to_str().unwrap_or_else(|| usage()))
@@ -172,7 +175,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 
