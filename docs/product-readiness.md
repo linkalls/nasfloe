@@ -118,6 +118,14 @@ remaining virtual disk can independently recover the synced files after
 resync, without writing to the member. This is not product-level auto-import.
 See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).
 
+### SMB3 permissions fixture
+
+The [opt-in Samba test](smb-validation.md) demonstrates two authenticated
+roles, anonymous access denial and persistent credentials after a cold
+reboot in a loopback-only Debian guest. This is not Nasfloe SMB integration.
+The stock appliance does not run a share service; this fixture adds no
+network exposure or production configuration.
+
 ### On-demand NVMe health report
 
 On a development console, `nasfloectl nvme-health --json nvme0 SERIAL`
