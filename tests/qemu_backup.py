@@ -20,7 +20,7 @@ def digest(path: Path) -> bytes:
 
 
 def run(qemu: str, ram: int, initrd: Path, mode: str,
-        fixtures: dict[str, tuple[Path, bool]]) -> str:
+        fixtures: dict[str, tuple[Path, bool]]) -> tuple[str, str]:
     command = [
         qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
         "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
@@ -42,7 +42,7 @@ def run(qemu: str, ram: int, initrd: Path, mode: str,
     report = IMAGE_DIR.parent / "test-logs" / f"backup-{ram}MiB-{mode}.log"
     report.parent.mkdir(exist_ok=True)
     report.write_text(log)
-    found = re.findall(rf"^NASFLOE_BACKUP_OK {mode} ([a-f0-9]{{64}})$", log, re.MULTILINE)
+    found = re.findall(rf"^NASFLOE_BACKUP_OK {mode} ([a-f0-9]{{64}}) ([a-f0-9]{{64}})$", log, re.MULTILINE)
     if (result.returncode or len(found) != 1 or "NASFLOE_BACKUP_FAILED" in log
             or (mode == "restore" and log.splitlines().count("NASFLOE_CORRUPT_BACKUP_REJECTED") != 1)):
         raise RuntimeError(f"backup test {mode} did not pass: {report}")
@@ -78,8 +78,8 @@ def main() -> None:
         actual = run(qemu, args.ram, initrd, "restore",
                      {"backup": (disks["backup"], True), "restore": (disks["restore"], False)})
         if actual != expected or digest(disks["backup"]) != archive_disk_hash:
-            raise RuntimeError("restored payload differs or backup disk was modified")
-        print(f"BACKUP RESTORE PASS ram={args.ram}MiB payload_sha256={actual}")
+            raise RuntimeError("restored payload or metadata differs, or backup disk was modified")
+        print(f"BACKUP RESTORE PASS ram={args.ram}MiB payload_sha256={actual[0]} metadata_sha256={actual[1]}")
 
 
 if __name__ == "__main__":

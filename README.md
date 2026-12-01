@@ -16,11 +16,11 @@
 | Capability | Verified in QEMU |
 | :--- | :--- |
 | **UEFI disk boot** | **65.02 MiB** GPT image boots to the stock serial login prompt at **256 MiB** RAM. No direct kernel injection. |
-| **Minimal system** | Stock init and isolated DHCP boot at **64 MiB** RAM via direct kernel boot. Linux reported **19,784 KiB MemAvailable** after startup in this test. |
+| **Minimal system** | Stock init and isolated DHCP boot at **64 MiB** RAM via direct kernel boot. Linux reported **17,424 KiB MemAvailable** after startup in this test. |
 | **RAID1 + ext4** | A virtual member fails; the surviving disk remains readable and writable. After a forced VM stop during rebuild, the array resumes, and either member alone can recover both synced test files; the original payload SHA-256 still matches. |
 | **Read-only storage CLI** | See disks, backing devices for mounted volumes, missing RAID1 members, and rebuild progress. No disk writes or authorization to format. |
 
-The [backup recovery fixture](docs/backup-validation.md) tests file recovery without the original array. It is not a production backup feature.
+The [backup recovery fixture](docs/backup-validation.md) restores files, ext4 access rules and a user extended attribute without the original array. It is not a production backup feature.
 
 These are virtual-machine results, not hardware or production guarantees. The RAM measurement is run-specific, not an idle-footprint claim. See the [boot measurements](docs/first-validation.md), [UEFI matrix](docs/uefi-validation.md), and [RAID1 interruption test](docs/raid1-interruption.md).
 

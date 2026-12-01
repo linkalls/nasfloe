@@ -94,7 +94,9 @@ See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#m
 ### Independent-disk recovery
 
 The [independent-disk recovery test](backup-validation.md) restores fixture files
-without the source RAID members, but is not a product backup feature.
+without the source RAID members. The guest preserves ext4 POSIX ACLs and a
+binary user xattr, and exercises permissions as non-root users. This does
+not validate an SMB share or implement a product backup feature.
 
 ### Clean-install smoke test
 

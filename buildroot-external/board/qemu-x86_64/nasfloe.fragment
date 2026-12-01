@@ -26,3 +26,6 @@ CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_WATCHDOG=y
 CONFIG_WATCHDOG_SYSFS=y
 CONFIG_I6300ESB_WDT=m
+
+# Preserve named user/group permissions on ext4 shares and restores.
+CONFIG_EXT4_FS_POSIX_ACL=y
