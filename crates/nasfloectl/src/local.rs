@@ -2,6 +2,8 @@
 //! Local, opt-in observation service. No network listener or storage writes.
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::raw::{c_int, c_void};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -10,6 +12,54 @@ use std::time::Duration;
 const DIR: &str = "/run/nasfloe-local";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RESPONSE: usize = 1024 * 1024;
+
+// Linux asm-generic socket ABI (x86_64 and aarch64). Keep the FFI surface
+// limited to credential observation, with no dependency or privilege change.
+const SOL_SOCKET: c_int = 1;
+const SO_PEERCRED: c_int = 17;
+
+#[repr(C)]
+struct Ucred {
+    pid: c_int,
+    uid: u32,
+    gid: u32,
+}
+
+extern "C" {
+    fn geteuid() -> u32;
+    fn getsockopt(fd: c_int, level: c_int, opt: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+}
+
+fn effective_uid() -> u32 {
+    // SAFETY: geteuid takes no pointers and has no failure mode.
+    unsafe { geteuid() }
+}
+
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut credentials = Ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let requested = std::mem::size_of::<Ucred>() as u32;
+    let mut size = requested;
+    // SAFETY: stream keeps the fd alive. The optval points to an initialized,
+    // writable repr(C) Linux ucred, with its exact byte length in socklen_t.
+    let rc = unsafe {
+        getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED,
+                   std::ptr::from_mut(&mut credentials).cast(), &mut size)
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size != requested || credentials.pid <= 0 || credentials.uid == u32::MAX {
+        return Err(io::Error::other("local peer credentials unavailable"));
+    }
+    Ok(credentials.uid)
+}
+
+fn require_root_peer(stream: &UnixStream) -> io::Result<()> {
+    if peer_uid(stream)? != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "local peer is not root"));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub enum Report {
@@ -63,9 +113,15 @@ fn handle(mut stream: UnixStream, collect: impl FnOnce(Report, &mut Vec<u8>) -> 
 }
 
 pub fn serve(collect: impl Fn(Report, &mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    if effective_uid() != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "local service requires root"));
+    }
     let listener = bind(Path::new(DIR))?;
     for connection in listener.incoming() {
         let stream = connection?;
+        if require_root_peer(&stream).is_err() {
+            continue;
+        }
         // A stalled, malformed or disconnected client must not stop the server.
         let _ = handle(stream, &collect);
     }
@@ -74,6 +130,7 @@ pub fn serve(collect: impl Fn(Report, &mut Vec<u8>) -> io::Result<()>) -> io::Re
 
 pub fn request(kind: Report, out: &mut impl Write) -> io::Result<()> {
     let stream = UnixStream::connect(Path::new(DIR).join("observe.sock"))?;
+    require_root_peer(&stream)?;
     read_report(stream, kind, out)
 }
 
@@ -97,6 +154,14 @@ fn read_report(mut stream: UnixStream, kind: Report, out: &mut impl Write) -> io
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn peer_identity_is_read_from_connected_socket() {
+        let (a, b) = UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&a).unwrap(), effective_uid());
+        assert_eq!(peer_uid(&b).unwrap(), effective_uid());
+        assert_eq!(require_root_peer(&a).is_ok(), effective_uid() == 0);
+    }
 
     #[test]
     fn claims_private_directory_and_refuses_existing_paths() {

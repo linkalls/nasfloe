@@ -149,8 +149,11 @@ nasfloectl raid --json --local
 ```
 
 The service is not started by init. It binds a Unix socket only, in a new
-root-private directory (`0700`) with socket mode `0600`. The kernel enforces
-the local access check. It exposes the same three read-only collectors as
+root-private directory (`0700`) with socket mode `0600`. The service
+requires root to start. Beyond the mode bits, both server and client check
+that Linux reports UID 0 for the connected peer via [SO_PEERCRED][unix].
+This identifies the peer at connection time, not who may later use an
+already connected descriptor. It exposes the same three read-only collectors as
 the direct CLI, with no command execution, write operations, or TCP listener.
 It does not grant a root login, change direct CLI permissions, or provide
 a web login or remote access.
@@ -163,5 +166,8 @@ private, root-owned runtime directory, then remove only its socket and use
 
 The guest smoke test checks the exact permissions, three live reports against
 the direct CLI, a rejected second listener, and denial for the local
-unprivileged `nobody` account. It uses read-only virtual disks and verifies
-their checksums afterward. This is not the planned browser-facing daemon.
+unprivileged `nobody` account even when the test deliberately opens the socket
+mode bits. It verifies the read-only virtual disk checksums afterward. This
+is not the planned browser-facing daemon.
+
+[unix]: https://man7.org/linux/man-pages/man7/unix.7.html

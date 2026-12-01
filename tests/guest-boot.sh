@@ -26,6 +26,9 @@ out=$(nasfloectl raid --json)
 printf 'NASFLOE_RAID_EMPTY %s\n' "$out"
 # Root uses the same live reports through the optional local socket.
 [ ! -e /run/nasfloe-local ]
+if su -s /bin/sh nobody -c 'nasfloectl serve-local >/tmp/unpriv-start 2>&1'; then exit 1; fi
+grep 'local service requires root' /tmp/unpriv-start
+[ ! -e /run/nasfloe-local ]
 nasfloectl serve-local &
 server=$!
 for _ in 1 2 3; do
@@ -42,6 +45,15 @@ if nasfloectl serve-local >/dev/null 2>&1; then exit 1; fi
 if su -s /bin/sh nobody -c 'nasfloectl disks --json --local >/tmp/unpriv-report 2>/tmp/unpriv-error'; then exit 1; fi
 [ ! -s /tmp/unpriv-report ]
 grep 'Permission denied' /tmp/unpriv-error
+# Guest fixture only: confirm the peer check holds independently of mode bits.
+chmod 755 /run/nasfloe-local
+chmod 666 /run/nasfloe-local/observe.sock
+if su -s /bin/sh nobody -c 'nasfloectl disks --json --local >/tmp/unpriv-report 2>/tmp/unpriv-error'; then exit 1; fi
+[ ! -s /tmp/unpriv-report ]
+test -s /tmp/unpriv-error
+if grep -q 'Permission denied' /tmp/unpriv-error; then exit 1; fi
+chmod 600 /run/nasfloe-local/observe.sock
+chmod 700 /run/nasfloe-local
 if nasfloectl disks wipe --local >/dev/null 2>&1; then exit 1; fi
 nasfloectl raid --json --local >/dev/null
 # Only the separately provisioned, unsigned-to-start virtual fixture can
