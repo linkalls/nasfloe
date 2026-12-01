@@ -3,9 +3,11 @@
 import argparse
 import gzip
 import os
+import selectors
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from uuid import UUID
 
@@ -25,6 +27,7 @@ REJECTED = b"NASFLOE_PROMOTION_REJECTED"
 ACK = b"NASFLOE_PROMOTION_ACKNOWLEDGED"
 FAILED = b"NASFLOE_PROMOTION_FAILED"
 WRONG = b"NASFLOE_PROMOTION_WRONG_RELEASE"
+CUT = b"NASFLOE_PROMOTION_CUT_BEFORE_RENAME"
 
 
 def run(args: argparse.Namespace, work: Path, source: Path) -> None:
@@ -121,7 +124,7 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     del contents
     state = offsets[STATE]
 
-    def cold_trial(disk: Path, marker: bytes, label: str) -> None:
+    def cold_trial(disk: Path, marker: bytes, label: str, *, cut_power: bool = False) -> None:
         variables = work / f"{label}.fd"
         shutil.copyfile(args.ovmf_vars, variables)
         cmd = [args.qemu, "-machine", "q35,accel=tcg", "-m", str(args.ram), "-smp", "2",
@@ -132,22 +135,47 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
                "-device", "ich9-ahci,id=sata",
                "-drive", f"if=none,id=os,format=raw,cache=directsync,file={disk}",
                "-device", "ide-hd,drive=os,bus=sata.0,bootindex=1"]
-        result = subprocess.run(cmd, capture_output=True, timeout=75)
-        trace = result.stdout + result.stderr
         log = IMAGE_DIR.parent / "test-logs" / f"promote-{args.ram}MiB-{label}.log"
         log.parent.mkdir(exist_ok=True)
-        log.write_bytes(trace)
-        if (result.returncode or trace.count(marker) != 1
+        if cut_power:
+            trace = bytearray()
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
+                assert guest.stdout is not None
+                try:
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(guest.stdout, selectors.EVENT_READ)
+                        deadline = time.monotonic() + 75
+                        while marker not in trace:
+                            wait = deadline - time.monotonic()
+                            if wait <= 0 or not selector.select(wait):
+                                raise RuntimeError(f"power-cut marker timed out: {log}")
+                            data = os.read(guest.stdout.fileno(), 8192)
+                            if not data:
+                                raise RuntimeError(f"VM exited before the power-cut marker: {log}")
+                            trace.extend(data)
+                finally:
+                    if guest.poll() is None:
+                        guest.kill()
+                    remainder, _ = guest.communicate(timeout=10)
+                    trace.extend(remainder)
+                    log.write_bytes(trace)
+                failed = guest.returncode != -9
+        else:
+            result = subprocess.run(cmd, capture_output=True, timeout=75)
+            trace = result.stdout + result.stderr
+            log.write_bytes(trace)
+            failed = result.returncode != 0
+        if (failed or trace.count(marker) != 1
                 or not (0 <= trace.find(TRIAL) < trace.find(b"nasfloe_slot=B nasfloe_trial_release=10")
                         < trace.find(marker))
                 or any(blocked != marker and blocked in trace for blocked in
-                       (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A", ACK, REJECTED, WRONG))):
+                       (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A", ACK, REJECTED, WRONG, CUT))):
             raise RuntimeError(f"trial did not report expected status: {log}")
 
     def login(disk: Path, slot: bytes, marker: bytes, label: str) -> None:
         verify_disk_boot(args.qemu, args.ram, disk, args.ovmf_code, args.ovmf_vars,
                          label=f"promote-{label}", expected=(marker, b"nasfloe_slot=" + slot),
-                         forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED,
+                         forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED, CUT,
                                     b"nasfloe_slot=" + (b"A" if slot == b"B" else b"B")))
 
     denied = work / "not-ready.img"
@@ -159,11 +187,13 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     if checksum(denied) != checksum(standard):
         raise RuntimeError("rollback changed the disk")
 
-    def install_settings(disk: Path, state_img: Path) -> None:
+    def install_settings(disk: Path, state_img: Path, *, power_cut: bool = False) -> None:
         with disk.open("r+b") as f:
             f.seek(state)
             state_img.write_bytes(f.read(STATE_BYTES))
             tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} settings.conf", state_img)
+            if power_cut:
+                tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} power-cut-fixture", state_img)
             f.seek(state)
             f.write(state_img.read_bytes())
 
@@ -180,6 +210,37 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     login(wrong, b"A", PRIOR, "wrong-release-rollback")
     if checksum(wrong) != wrong_expected:
         raise RuntimeError("wrong-release fallback wrote to disk")
+
+    interrupted = work / "interrupted.img"
+    shutil.copyfile(baseline, interrupted)
+    install_settings(interrupted, work / "interrupted-seed.ext4", power_cut=True)
+    cold_trial(interrupted, CUT, "cut-before-rename", cut_power=True)
+    if outside_state(interrupted, state) != outside_state(standard, state):
+        raise RuntimeError("interrupted promotion touched A, B, GPT or other EFI bytes")
+    interrupted_digest = checksum(interrupted)
+    login(interrupted, b"A", PRIOR, "interrupted-fallback")
+    if checksum(interrupted) != interrupted_digest:
+        raise RuntimeError("fallback after interrupted promotion wrote to disk")
+    # Recover the journal on an extracted test copy only, not the VM disk.
+    extracted = work / "interrupted-audit.ext4"
+    with interrupted.open("rb") as f:
+        f.seek(state)
+        extracted.write_bytes(f.read(STATE_BYTES))
+    result = subprocess.run([tools / "sbin/e2fsck", "-p", extracted], capture_output=True, timeout=25)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"interrupted state could not be recovered: {result.stderr!r}")
+    tool(tools / "sbin/e2fsck", "-fn", extracted)
+    recovered_tmp = work / "interrupted-tmp.env"
+    recovered_settings = work / "interrupted-settings.conf"
+    tool(tools / "sbin/debugfs", "-R", f"dump boot-good.tmp {recovered_tmp}", extracted)
+    tool(tools / "sbin/debugfs", "-R", f"dump settings.conf {recovered_settings}", extracted)
+    entries = subprocess.check_output(
+        [tools / "sbin/debugfs", "-R", "ls -p /", extracted], stderr=subprocess.PIPE, timeout=25)
+    names = {line.split(b"/")[5] for line in entries.splitlines() if line.count(b"/") >= 6}
+    if (not {b"boot-good.tmp", b"settings.conf", b"power-cut-fixture"} <= names
+            or b"boot-good.env" in names or recovered_tmp.read_bytes() != good.read_bytes()
+            or recovered_settings.read_bytes() != ready.read_bytes()):
+        raise RuntimeError("unexpected persisted acknowledgement or lost settings after the cut")
 
     healthy = work / "ready.img"
     shutil.copyfile(baseline, healthy)

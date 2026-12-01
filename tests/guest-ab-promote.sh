@@ -42,6 +42,12 @@ mount -t ext4 /dev/sda4 /nasfloe-state
 [ ! -e /nasfloe-state/boot-good.tmp ]
 cp /etc/nasfloe-fixture-good.env /nasfloe-state/boot-good.tmp
 sync
+# Test-only interruption at the durable temporary-file boundary. No
+# acknowledgement has been published yet; the host stops this VM here.
+if [ -f /nasfloe-state/power-cut-fixture ]; then
+    echo NASFLOE_PROMOTION_CUT_BEFORE_RENAME
+    while :; do sleep 1; done
+fi
 mv /nasfloe-state/boot-good.tmp /nasfloe-state/boot-good.env
 sync
 umount /nasfloe-state

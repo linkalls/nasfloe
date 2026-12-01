@@ -94,5 +94,15 @@ outside state and the trial flag. The original fixture stays unchanged. The
 release identifiers are fixed to this test. Comparing an embedded release label
 to the fixture's expected value catches a packaging mismatch; it does not
 authenticate the kernel, settings, boot acknowledgement or subsequent boots.
-There is no test of power loss during promotion, no watchdog, and no in-OS
-updater in the stock image.
+
+The interruption case uses the same signed B payload with an extra marker
+on the isolated state partition. The guest syncs the temporary
+acknowledgement, then pauses before renaming it. The host waits for the
+serial marker, kills only that QEMU process, and cold-boots with fresh OVMF
+variables. GRUB selects A; neither image slot nor any byte outside the
+state partition and the already-consumed trial flag may change. The test
+recovers ext4 on a separately extracted copy and verifies the settings and
+temporary file against their originals, with no published acknowledgement.
+This covers a cut at that one boundary, not arbitrary power loss, recovery
+from a damaged EFI partition, or automatic retries. The stock image has
+no watchdog or in-OS updater.
