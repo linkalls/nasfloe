@@ -16,7 +16,7 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -37,6 +37,12 @@ def boot(qemu, image, code, variables, memory, bus, observer):
                      "ide-hd,drive=system,bus=sata.0,bootindex=1"]
         else:
             args += ["-device", "virtio-blk-pci,drive=system,bootindex=1"]
+        if state_decoy is not None:
+            decoy = Path(temp) / "decoy.img"
+            shutil.copyfile(state_decoy, decoy)
+            decoy_before = digest(decoy)
+            args += ["-drive", f"if=none,id=decoy,format=raw,file={decoy}",
+                     "-device", "virtio-blk-pci,drive=decoy,bootindex=2"]
         log = bytearray()
         state = 0
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -79,8 +85,18 @@ def boot(qemu, image, code, variables, memory, bus, observer):
                     b"Run /sbin/init as init process"]
         if observer:
             expected += [b"NASFLOE_STOCK_OK", b"MemAvailable:"]
-        forbidden = [b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
+        if state_check == "mounted":
+            expected += [b"Nasfloe state: mounted readonly", b"NASFLOE_STATE_READONLY_OK"]
+        rejection = {"mismatch": b"state UUID or type mismatch",
+                     "missing": b"no sibling state partition",
+                     "duplicate": b"ambiguous boot argument"}
+        if state_check in rejection:
+            expected += [b"Nasfloe state: unavailable (" + rejection[state_check] + b")",
+                         b"NASFLOE_STATE_ABSENT_OK"]
+        forbidden = [b"NASFLOE_STATE_FAILED",b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
                      b"Kernel panic", b"can't mount"]
+        if state_check != "mounted":
+            forbidden.append(b"Nasfloe state: mounted readonly")
         if not observer:
             forbidden.append(b"NASFLOE_STOCK_OK")
         denied = b"login: bad salt" in log or b"Login incorrect" in log
@@ -90,6 +106,8 @@ def boot(qemu, image, code, variables, memory, bus, observer):
             raise SystemExit("Normal readonly boot check failed")
         if before != digest(disk) or before != digest(image):
             raise SystemExit("Boot changed a system image")
+        if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
+            raise SystemExit("Boot changed an unrelated disk")
         print(f"UEFI_STOCK_OK {bus} {memory}MiB observer={observer} sha256={before}")
 
 
@@ -101,9 +119,12 @@ def main():
     parser.add_argument("--ram", type=int, choices=(128, 256, 512), default=256)
     parser.add_argument("--bus", choices=("sata", "virtio"), default="sata")
     parser.add_argument("--observer", action="store_true")
+    parser.add_argument("--state-check", choices=("mounted", "mismatch", "missing", "duplicate"))
+    parser.add_argument("--state-decoy", type=Path)
     cfg = parser.parse_args()
     boot(os.environ.get("QEMU", "qemu-system-x86_64"), cfg.image.resolve(),
-         cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), cfg.ram, cfg.bus, cfg.observer)
+         cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), cfg.ram, cfg.bus, cfg.observer, cfg.state_check,
+         cfg.state_decoy.resolve() if cfg.state_decoy is not None else None)
 
 
 if __name__ == "__main__":

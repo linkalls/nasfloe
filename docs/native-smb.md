@@ -233,3 +233,31 @@ The test boots one guest with networking disabled and two temporary regular
 files as snapshot-backed disks. It checks both accepted mount modes, checks
 that each rejected layout fails for the expected reason, and verifies the
 backing-file digests after shutdown.
+
+### Opt-in read-only state layout
+
+`./scripts/build-native-smb-uefi.sh "$work/out" --with-state` creates a
+separate `nasfloe-native-smb-x86_64-uefi-state.img` with a blank 16 MiB
+ext4 partition. The default two-partition image and USB fixture remain
+unchanged. Adding a state partition is not a migration path for an existing
+disk; the builder formats only a newly created local image file.
+
+Early boot derives the system device from the **actually mounted** read-only
+ext4 root, then considers only its own third sibling partition. It checks
+geometry, device numbers, and the ext4 filesystem UUID pinned in the loader
+before mounting at `/run/nasfloe-state`. It does not scan other disks or fall
+back to a label. An absent option is a no-op; a missing or mismatched state
+partition leaves the system booting without state.
+
+The mount uses `ro,noload,nosuid,nodev,noexec`. The
+[Linux ext4 documentation](https://docs.kernel.org/admin-guide/ext4.html)
+explains why `ro` alone would still allow journal writes. The setup does
+not read configuration from state, trust user files, replay a dirty journal,
+or persist anything yet. UUIDs identify provisioned media; they are not
+proof of authenticity. This is neither A/B integration nor a physical installer.
+
+Run `tests/native-smb-state-uefi.sh "$work/out" CODE VARS` with OVMF
+to exercise the normal boot path. A late observer is inserted only in the
+throwaway test copy. The test checks restricted mounts, no writes to the
+state partition, rejection of wrong or ambiguous boot UUIDs and absent
+partitions, and the unchanged whole-disk hash on every boot.

@@ -92,6 +92,11 @@ def inspect_native(path: Path):
     return _inspect_partitions(path, (ESP, LINUX_DATA))
 
 
+def inspect_native_state(path: Path):
+    """Identify the ESP, system and opt-in state partition."""
+    return _inspect_partitions(path, (ESP, LINUX_DATA, LINUX_DATA))
+
+
 def expand_fixture(source: Path, scratch: Path, genimage: Path) -> Path:
     expected = inspect(source)
     offset, length, disk_id, part_id, _ = expected

@@ -1,0 +1,51 @@
+#!/bin/sh
+# An opt-in, read-only state mount. Do not read other disks, repair filesystems,
+# consume state content, or fall back to a label or a /dev/sdX guess.
+case "${1-}" in start) ;; *) exit 0 ;; esac
+set -eu
+fail() { echo "Nasfloe state: unavailable ($1)" >&2; exit 1; }
+
+state=$(awk '
+    {for(i=1;i<=NF;i++) if($i ~ /^nasfloe_state=/) {n++; value=substr($i,15)}}
+    END {if(n>1 || (n==1 && value=="")) exit 1; if(n==1) print value}
+' /proc/cmdline) || fail 'ambiguous boot argument'
+[ -n "$state" ] || exit 0
+printf '%s\n' "$state" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' ||
+    fail 'bad filesystem UUID'
+# Bind selection to the actual mounted root device, not to a path in cmdline.
+rootdev=$(awk '$5=="/" {n++; d=$3; if($6 !~ /^ro(,|$)/) bad=1;
+    for(i=7;i<NF;i++) if($i=="-" && $(i+1)=="ext4") ext=1}
+    END {if(n!=1 || bad || !ext) exit 1; print d}' /proc/self/mountinfo) ||
+    fail 'root is not readonly ext4'
+root=$(readlink -f "/sys/dev/block/$rootdev") || fail 'root identity'
+[ -f "$root/partition" ] && [ "$(cat "$root/partition")" = 2 ] || fail 'unexpected root partition'
+parent=${root%/*}
+[ -f "$parent/dev" ] && [ ! -e "$parent/partition" ] || fail 'unexpected root parent'
+end=$(($(cat "$root/start") + $(cat "$root/size")))
+candidate=
+for part in "$parent"/*; do
+    [ -f "$part/partition" ] && [ "$(cat "$part/partition")" = 3 ] || continue
+    [ -z "$candidate" ] || fail 'ambiguous state partition'
+    candidate=$part
+done
+[ -n "$candidate" ] || fail 'no sibling state partition'
+[ "$(cat "$candidate/size")" = 32768 ] &&
+    [ "$(cat "$candidate/start")" -ge "$end" ] || fail 'unexpected state geometry'
+devno=$(cat "$candidate/dev")
+dev="/dev/${candidate##*/}"
+[ -b "$dev" ] || fail 'state device unavailable'
+[ "$(stat -c '%t:%T' "$dev")" = "$(printf '%x:%x' "${devno%:*}" "${devno#*:}")" ] ||
+    fail 'state device mismatch'
+awk -v dev="$devno" '$3==dev {found=1} END {exit found}' /proc/self/mountinfo ||
+    fail 'state already mounted'
+# BusyBox blkid output: compare the actual UUID and filesystem type tokens.
+blkid "$dev" | awk -v uuid="UUID=\"$state\"" '
+    NR==1 {for(i=2;i<=NF;i++){if($i==uuid) u++; if($i=="TYPE=\"ext4\"") f++}}
+    END {exit !(NR==1 && u==1 && f==1)}' || fail 'state UUID or type mismatch'
+awk '$5=="/run" && $6 ~ /^rw(,|$)/ {for(i=7;i<NF;i++) if($i=="-" && $(i+1)=="tmpfs") ok=1}
+    END {exit !ok}' /proc/self/mountinfo || fail 'volatile mountpoint unavailable'
+point=/run/nasfloe-state
+mkdir -m 0700 "$point" || fail 'mountpoint already exists'
+mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$dev" "$point" ||
+    fail 'readonly mount failed'
+echo "Nasfloe state: mounted readonly at $point"
