@@ -261,3 +261,37 @@ to exercise the normal boot path. A late observer is inserted only in the
 throwaway test copy. The test checks restricted mounts, no writes to the
 state partition, rejection of wrong or ambiguous boot UUIDs and absent
 partitions, and the unchanged whole-disk hash on every boot.
+
+### Native ext4 A/B loader fixture
+
+```sh
+./scripts/build-native-smb-ab.sh "$work/out"
+python3 tests/native-smb-ab-uefi.py "$work/out" /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
+```
+
+The separate `nasfloe-native-smb-x86_64-uefi-ab.img` is a development
+image only. It has a 64 MiB ESP, two independent 80 MiB ext4 systems
+(partitions 2 and 4), and a reserved 16 MiB ext4 state partition (3).
+Each system contains its own kernel and has distinct GPT and ext4
+UUIDs. The builder modifies temporary filesystem copies, verifies the
+kernel bytes it inserted, and checks both copies with `e2fsck -fn`.
+The usual single-system and opt-in state images are unchanged.
+
+GRUB loads A's kernel from A itself, then B's kernel from B itself if
+A's cannot load. Both are found on the disk containing the active
+ESP, not by scanning other disks or assuming `hd0`. The selected
+system is passed by PARTUUID; Linux mounts it read-only with journal
+replay disabled. The reserved state partition is not mounted or used
+in this A/B fixture. The default root account and SMB service remain
+locked and stopped, respectively.
+
+The OVMF test boots A normally and boots B from a disposable copy with
+only A's ext4 header cleared. It also checks that clearing both slot
+headers reports no bootable slot without starting Linux, even with an intact
+decoy disk attached. It checks
+both GPT copies, individual partition hashes across the injected
+failure, and whole-disk hashes before and after boot. This proves
+pre-kernel loader fallback only. A kernel that loads but fails later,
+or a damaged ESP, still needs recovery. There is no signed update,
+boot-health acknowledgement, promotion, state migration, or
+physical installation in this fixture.

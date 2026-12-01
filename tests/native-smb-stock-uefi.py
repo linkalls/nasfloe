@@ -16,7 +16,7 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -60,6 +60,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                         log.extend(chunk)
                         if len(log) > 4 * 1024 * 1024 or b"Failed to boot both default and fallback entries" in log:
                             break
+                        if no_boot and b"Nasfloe native A/B: no bootable kernel on the boot disk" in log:
+                            break
                         if state == 0 and b"nasfloe login:" in log:
                             proc.stdin.write(b"root\r")
                             proc.stdin.flush()
@@ -80,11 +82,24 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                         proc.kill()
                         proc.wait()
         print(log.decode("utf-8", errors="replace"))
+        if no_boot:
+            if (b"Nasfloe native A/B: no bootable kernel on the boot disk" not in log
+                    or b"Linux version" in log or state != 0):
+                raise SystemExit("Two unavailable slots did not fail closed in GRUB")
+            if before != digest(disk) or before != digest(image):
+                raise SystemExit("Loader changed a system image")
+            if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
+                raise SystemExit("Loader changed an unrelated disk")
+            print(f"UEFI_NATIVE_AB_NO_BOOT_OK sha256={before}")
+            return
         expected = [b"nasfloe_boot=native-disk", b"root=PARTUUID=",
                     b"rootflags=noload", b"Mounted root (ext4 filesystem) readonly",
                     b"Run /sbin/init as init process"]
         if observer:
             expected += [b"NASFLOE_STOCK_OK", b"MemAvailable:"]
+        if slot is not None:
+            expected += [f"nasfloe_slot={slot} root=PARTUUID={partuuid}".encode(),
+                         f"NASFLOE_NATIVE_AB_OK slot={slot}".encode()]
         if state_check == "mounted":
             expected += [b"Nasfloe state: mounted readonly", b"NASFLOE_STATE_READONLY_OK"]
         rejection = {"mismatch": b"state UUID or type mismatch",
@@ -93,7 +108,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         if state_check in rejection:
             expected += [b"Nasfloe state: unavailable (" + rejection[state_check] + b")",
                          b"NASFLOE_STATE_ABSENT_OK"]
-        forbidden = [b"NASFLOE_STATE_FAILED",b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
+        forbidden = [b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STATE_FAILED",b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
                      b"Kernel panic", b"can't mount"]
         if state_check != "mounted":
             forbidden.append(b"Nasfloe state: mounted readonly")
@@ -121,10 +136,18 @@ def main():
     parser.add_argument("--observer", action="store_true")
     parser.add_argument("--state-check", choices=("mounted", "mismatch", "missing", "duplicate"))
     parser.add_argument("--state-decoy", type=Path)
+    parser.add_argument("--slot", choices=("A", "B"))
+    parser.add_argument("--partuuid")
+    parser.add_argument("--no-boot", action="store_true")
     cfg = parser.parse_args()
+    if bool(cfg.slot) != bool(cfg.partuuid) or (cfg.slot and not cfg.observer):
+        parser.error("--slot and --partuuid must be supplied with --observer")
+    if cfg.no_boot and (cfg.observer or cfg.state_check):
+        parser.error("--no-boot cannot be combined with interactive or state checks")
     boot(os.environ.get("QEMU", "qemu-system-x86_64"), cfg.image.resolve(),
          cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), cfg.ram, cfg.bus, cfg.observer, cfg.state_check,
-         cfg.state_decoy.resolve() if cfg.state_decoy is not None else None)
+         cfg.state_decoy.resolve() if cfg.state_decoy is not None else None,
+         cfg.slot, cfg.partuuid, cfg.no_boot)
 
 
 if __name__ == "__main__":

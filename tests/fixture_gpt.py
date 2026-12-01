@@ -97,6 +97,11 @@ def inspect_native_state(path: Path):
     return _inspect_partitions(path, (ESP, LINUX_DATA, LINUX_DATA))
 
 
+def inspect_native_ab(path: Path):
+    """Identify and hash the ESP, two system slots, and reserved state."""
+    return _inspect_partitions(path, (ESP, LINUX_DATA, LINUX_DATA, LINUX_DATA))
+
+
 def expand_fixture(source: Path, scratch: Path, genimage: Path) -> Path:
     expected = inspect(source)
     offset, length, disk_id, part_id, _ = expected
