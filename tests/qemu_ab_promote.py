@@ -16,8 +16,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from qemu_ab_fixture import A, B, ESP, SECTOR, STATE, slot_offsets
-from qemu_ab_signed_stage import BOARD, SLOT_BYTES, range_digest, signed_manifest, stage
+from qemu_ab_signed_stage import BOARD, SLOT_BYTES, preflight_then_stage, range_digest, signed_manifest, stage
 from qemu_ab_state import STATE_BYTES, outside_state
+from qemu_guest_update_preflight import check_bundle, seed_policy
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
 from qemu_uefi import checksum, verify_disk_boot
 
@@ -87,13 +88,14 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
         tool(tools / "bin/mcopy", "-o", "-i", slot_image, initrd, "::rootfs.cpio.gz")
         return slot_image.read_bytes()
 
+    seed_policy(baseline, work, tools / "sbin/debugfs")
+
     def stage_release(disk: Path, payload: bytes) -> bytes:
-        manifest = signed_manifest(BOARD, "10", payload)
-        expected = range_digest(disk, offsets[B], payload)
-        stage(disk, payload, manifest, signer.sign(manifest), key)
-        if checksum(disk) != expected:
-            raise RuntimeError("signed staging changed bytes outside slot B")
-        return expected
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            def check(candidate):
+                check_bundle(IMAGE_DIR, args.qemu, Path(tmp), disk, candidate, signer)
+
+            return preflight_then_stage(disk, payload, signer, check)
 
     payload = build_slot(b"10")
     incorrect_payload = build_slot(b"11")

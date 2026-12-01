@@ -3,6 +3,7 @@
 """Exercise the offline gateway in a directly booted, isolated A/B fixture guest."""
 import argparse
 import gzip
+import hashlib
 import re
 import shutil
 import stat
@@ -28,6 +29,13 @@ def run(images, qemu, work):
     original = checksum(source)
     disk = work / "fixture.img"
     shutil.copyfile(source, disk)
+    seed_policy(disk, work, debugfs)
+    check_bundle(images, qemu, work, disk, bytes(SIZE), Ed25519PrivateKey.generate())
+    if checksum(source) != original:
+        raise RuntimeError("source fixture checksum changed")
+
+
+def seed_policy(disk, work, debugfs):
     state = work / "state.ext4"
     offset = slot_offsets(disk)[STATE]
     with disk.open("rb") as f:
@@ -43,10 +51,14 @@ def run(images, qemu, work):
         f.seek(offset)
         f.write(state.read_bytes())
 
+
+def check_bundle(images, qemu, work, disk, payload, signer):
+    kernel, rootfs = images / "bzImage", images / "rootfs.cpio.gz"
     exe = work / "guest_update_verify"
     build_verifier(exe)
-    signer = Ed25519PrivateKey.generate()
+    digest = hashlib.sha256(payload).hexdigest()
     entries = [
+        ("candidate.img", payload, 0o100444),
         ("guest_slot_preflight.sh", (ROOT / "tools/guest_slot_preflight.sh").read_bytes(), 0o100644),
         ("guest_update_preflight.sh", (ROOT / "tools/guest_update_preflight.sh").read_bytes(), 0o100644),
         ("guest_update_verify", exe.read_bytes(), 0o100755),
@@ -57,8 +69,8 @@ def run(images, qemu, work):
     ]
     cases = ("valid", "wrong-key", "wrong-target", "incomplete", "digest")
     for case in cases:
-        data = (manifest(target="A") if case == "wrong-target" else
-                manifest(digest="0"*64) if case == "digest" else manifest())
+        data = manifest(target="A" if case == "wrong-target" else "B",
+                        digest="0" * 64 if case == "digest" else digest)
         key = Ed25519PrivateKey.generate() if case == "wrong-key" else signer
         entries.extend([(f"case-{case}.manifest", data, 0o100644),
                         (f"case-{case}.signature", key.sign(data), 0o100644)])
@@ -80,7 +92,7 @@ def run(images, qemu, work):
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=150)
     records = re.findall(rb"^NASFLOE_UPDATE_CHECK ([a-z-]+) ([0-9a-f]{64})\r?$",
                          result.stdout, re.MULTILINE)
-    if checksum(source) != original or checksum(disk) != before:
+    if checksum(disk) != before:
         raise RuntimeError("complete fixture checksum changed")
     if result.returncode or records != [(case.encode(), before.hex().encode()) for case in cases]:
         raise RuntimeError(f"guest checks incomplete: {records!r}")

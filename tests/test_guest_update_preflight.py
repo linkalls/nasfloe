@@ -33,7 +33,7 @@ def build_verifier(output):
                    check=True, timeout=60)
 
 
-class GuestUpdateTest(GuestSlotFixture):
+class GuestUpdateFixture(GuestSlotFixture):
     def setUp(self):
         super().setUp()
         self.tools = self.root / "tools"
@@ -62,9 +62,14 @@ class GuestUpdateTest(GuestSlotFixture):
         (self.bundle / "manifest").write_bytes(data)
         (self.bundle / "signature").write_bytes((signer or self.signer).sign(data))
 
+    def gateway(self):
+        return subprocess.run(["sh", self.tools / "guest_update_preflight.sh", "--fixture-root",
+                               self.root, self.bundle], capture_output=True, text=True, timeout=5)
+
+
+class GuestUpdateTest(GuestUpdateFixture):
     def run_gateway(self, error=None):
-        r = subprocess.run(["sh", self.tools / "guest_update_preflight.sh", "--fixture-root",
-                            self.root, self.bundle], capture_output=True, text=True, timeout=5)
+        r = self.gateway()
         self.assertEqual(r.returncode, int(error is not None), r)
         if error:
             self.assertIn(error, r.stderr)

@@ -10,12 +10,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from qemu_ab_fixture import A, B, SECTOR, slot_offsets
+from qemu_ab_fixture import A, B, ESP, SECTOR, STATE, slot_offsets
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
 from qemu_uefi import checksum, verify_disk_boot
 
@@ -67,6 +68,28 @@ def range_digest(disk: Path, offset: int, replacement: bytes) -> bytes:
         for block in iter(lambda: f.read(1024**2), b""):
             digest.update(block)
     return digest.digest()
+
+
+def preflight_then_stage(disk: Path, payload: bytes, signer: Ed25519PrivateKey,
+                         guest_check: Callable[[bytes], None]) -> bytes:
+    """The harness owns the private image, signer and immutable candidate bytes."""
+    before = checksum(disk)
+    guest_check(payload)
+    if checksum(disk) != before:
+        raise ValueError("fixture changed during preflight")
+    offsets = slot_offsets(disk)
+    # Guest slot identity uses partition names/numbers and fixed extents. Bind
+    # the UUID-based host writer to those extents before it can open the image.
+    if offsets != {ESP: 2048 * SECTOR, A: 83968 * SECTOR, B: 116736 * SECTOR,
+                   STATE: 149504 * SECTOR}:
+        raise ValueError("guest slot extents disagree with fixture UUIDs")
+    expected = range_digest(disk, offsets[B], payload)
+    metadata = signed_manifest(BOARD, "10", payload)
+    key = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    stage(disk, payload, metadata, signer.sign(metadata), key)
+    if checksum(disk) != expected:
+        raise RuntimeError("signed staging changed bytes outside slot B")
+    return expected
 
 
 def main() -> None:

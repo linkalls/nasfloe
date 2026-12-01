@@ -171,3 +171,36 @@ target, truncated slot and incorrect digest. After each invocation it compares
 the SHA-256 of the complete disposable disk with the starting hash, then checks
 the same hash from the host and rechecks the original fixture. The earlier
 UEFI slot-observation test covers marker selection through firmware.
+
+## Applying a checked candidate to the disposable B slot
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_ab_preflight_stage.py' -v
+```
+
+This host test uses the guest shell entry point with synthetic procfs, sysfs,
+mount and committed-state inputs. Each rejected bundle goes through the same
+preflight-to-stage call as the valid bundle. The test compares the entire GPT
+image hash after a wrong signature, signed active target, incomplete payload,
+digest mismatch or replay. It also checks that swapping the A/B partition UUIDs
+blocks the host write even if the guest observations pass. A successful run
+reads back all 16 MiB of B and checks every byte before and after B by SHA-256.
+
+With the A/B Buildroot fixture, QEMU and matching OVMF files available, run:
+
+```sh
+python3 -B tests/qemu_ab_promote.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+Before staging each bootable candidate, this harness seeds the release-9 A
+policy in the temporary disk's ext4 state partition and runs the signed
+guest checks against that disk. The direct-boot preflight supplies an A
+kernel marker. The host retains the same immutable payload used to build
+the guest bundle, checks the complete image hash after preflight, and
+binds the host writer's partition UUIDs to the guest fixture geometry.
+It applies the existing host signature check for the test-only write to B.
+Subsequent OVMF boots exercise the unarmed A boot, B trial, health rejection
+and rollback to A, and healthy B promotion. Add `--watchdog` to include the
+hung-trial recovery case. The promotion fixture owns its ephemeral signer and
+disk copies. Its seeded policy models the starting release only.
