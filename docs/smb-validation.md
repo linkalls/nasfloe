@@ -1,8 +1,8 @@
 # Opt-in SMB3 permissions fixture
 
-The fixture boots a Debian kernel and Samba packages in QEMU with TCG. The
-emulator has no NIC. Samba binds IPv4 loopback inside the guest, and two
-independent smbclient identities connect there using SMB 3.1.1. The runner
+The fixture boots a Debian kernel and Samba packages in QEMU with TCG. By
+default the emulator has no NIC. Samba binds IPv4 loopback inside the guest,
+and two smbclient identities connect there using SMB 3.1.1. The runner
 creates the only guest disk as a disposable raw file in this checkout and
 removes it with the temporary initramfs. It extracts packages without
 running their maintainer scripts.
@@ -21,6 +21,22 @@ A new QEMU process boots the same initramfs and disk after a clean unmount
 and poweroff. It reuses the persisted credential database, repeats the access
 checks and downloads the renamed payload before attempting any writes. The
 host requires both guest success markers and matching SHA-256 digests.
+
+## Separate client guest
+
+Pass `--remote-client` to boot a second Debian QEMU process as the client.
+The guests have separate kernels, RAM and virtio NICs. QEMU inherits the
+ends of a private Unix socket pair; there is no host TCP/UDP listener, tap
+device, bridge, routable address or port forwarding. The client has no
+block disk. It accesses the same SMB operations through TCP on the
+isolated virtual Ethernet link with two account identities. Each boot
+requires a matching digest from the server filesystem and the remote
+download. The client is recreated for the second cold boot, so its local
+state cannot hide a persistence failure on the server.
+
+Separate host OSes, physical clients and concurrent client identities
+are not covered. The two Debian guests share a test initramfs that holds
+random disposable credentials, not a design for product credential provisioning.
 
 ## Run on an amd64 Debian host
 
@@ -59,13 +75,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/qemu_smb.py
 
 The runner also requires Python 3 and dpkg-deb. Serial logs are written
 to `out/test-logs/smb-seed.log` and `out/test-logs/smb-verify.log`.
+For the isolated remote variant, add `--remote-client` to the runner.
+Its four logs are named `smb-remote-{seed,verify}-{server,client}.log`.
 
 Both phases passed with Debian Samba 4.22.11, QEMU 10.0.13, Linux 6.12.117
-and 512 MiB of guest RAM.
+and 512 MiB of configured RAM per guest (not peak usage).
 
 The stock Nasfloe image uses musl. The pinned Buildroot release explicitly
 excludes musl from its [Samba4 package](https://raw.githubusercontent.com/buildroot/buildroot/2025.02.20/package/samba4/Config.in).
 This fixture measures standalone Samba behavior with Debian glibc packages.
 The Nasfloe SMB gate still requires a backend integrated with the appliance,
-persistent enrollment and configuration, and validation with independent
-client machines.
+persistent enrollment and configuration, and interoperability testing from
+independent supported client platforms.

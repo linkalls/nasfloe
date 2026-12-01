@@ -122,9 +122,9 @@ See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#m
 
 The [opt-in Samba test](smb-validation.md) demonstrates two authenticated
 roles, anonymous access denial and persistent credentials after a cold
-reboot in a loopback-only Debian guest. This is not Nasfloe SMB integration.
-The stock appliance does not run a share service; this fixture adds no
-network exposure or production configuration.
+reboot with Debian Samba. It can also run a separate QEMU client on an
+isolated virtual Ethernet link with no host listener. This is not Nasfloe SMB
+integration, and the stock appliance still does not run a share service.
 
 ### On-demand NVMe health report
 

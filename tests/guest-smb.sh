@@ -28,59 +28,102 @@ run "$BB" chmod 0755 /mnt
 run "$BB" mkdir -m 1777 /tmp
 run "$BB" ip addr add 127.0.0.1/8 dev lo
 run "$BB" ip link set lo up
-for module in virtio_pci virtio_blk crc32c_generic ext4; do
-    run /usr/sbin/modprobe "$module"
-done
-set -- /sys/class/block/vd*
-[ "$#" -eq 1 ] && [ "$1" = /sys/class/block/vda ] && [ -b /dev/vda ] &&
-    [ "$("$BB" cat /sys/class/block/vda/size)" = 131072 ] &&
-    [ "$("$BB" cat /sys/class/block/vda/serial)" = nasfloe-smb-fixture ] ||
-    fail "missing disposable test disk"
-
 phase=
+role=loopback
+address=127.0.0.1
 for arg in $("$BB" cat /proc/cmdline); do
     case "$arg" in
+        nasfloe_smb_role=*) role=${arg#nasfloe_smb_role=} ;;
         nasfloe_smb_phase=*) phase=${arg#nasfloe_smb_phase=} ;;
     esac
 done
 
-case "$phase" in
-    seed) run /usr/sbin/mke2fs -q -F -t ext4 /dev/vda ;;
-    verify) ;;
-    *) fail "invalid boot phase" ;;
+case "$phase" in seed|verify) ;; *) fail "invalid boot phase" ;; esac
+case "$role" in
+    loopback) ;;
+    server|client)
+        run /usr/sbin/modprobe virtio_net
+        iface=
+        for entry in /sys/class/net/*; do
+            [ "$entry" = /sys/class/net/lo ] && continue
+            [ -z "$iface" ] || fail "expected exactly one fixture NIC"
+            iface=${entry##*/}
+        done
+        [ -n "$iface" ] || fail "fixture NIC missing"
+        address=192.0.2.1
+        local_address="$address"
+        if [ "$role" = client ]; then local_address=192.0.2.2; fi
+        run "$BB" ip addr add "$local_address/30" dev "$iface"
+        run "$BB" ip link set "$iface" up
+        if [ "$role" = server ]; then
+            run "$BB" sed -i 's@interfaces = 127.0.0.1/8@interfaces = 192.0.2.1/30@' "$CONF"
+        fi
+        ;;
+    *) fail "invalid fixture role" ;;
 esac
-run "$BB" mount -t ext4 /dev/vda "$MOUNT"
 
-# Unix identities are baked into the fixture boot hook. Samba credentials
-# are created on the state disk only on the first boot.
-printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'nobody:x:65534:65534:nobody:/:/bin/false' \
-    'reader:x:1901:1901:reader:/:/bin/false' 'writer:x:1902:1902:writer:/:/bin/false' >/etc/passwd
-printf '%s\n' 'root:x:0:' 'nogroup:x:65534:' 'reader:x:1901:' 'writer:x:1902:' >/etc/group
-printf '%s\n' 'passwd: files' 'group: files' 'hosts: files' >/etc/nsswitch.conf
-run "$BB" ln -sf busybox /bin/sh
-if [ "$phase" = seed ]; then
-    run "$BB" mkdir -m 0700 "$MOUNT/private" "$MOUNT/state"
-    run "$BB" mkdir "$MOUNT/share"
-    run "$BB" chown 1902:1902 "$MOUNT/share"
-    run "$BB" chmod 0755 "$MOUNT/share"
-    for role in reader writer; do
-        password=$("$BB" sed -n 's/^password = //p' "/nasfloe-test/$role.auth")
-        [ -n "$password" ] || fail "missing fixture credentials"
-        printf '%s\n%s\n' "$password" "$password" |
-            smbpasswd -c "$CONF" -s -a "$role" || fail "cannot provision $role"
+if [ "$role" != client ]; then
+    for module in virtio_pci virtio_blk crc32c_generic ext4; do
+        run /usr/sbin/modprobe "$module"
     done
-else
-    [ -s "$MOUNT/private/passdb.tdb" ] || fail "credential database missing after reboot"
+    set -- /sys/class/block/vd*
+    [ "$#" -eq 1 ] && [ "$1" = /sys/class/block/vda ] && [ -b /dev/vda ] &&
+        [ "$("$BB" cat /sys/class/block/vda/size)" = 131072 ] &&
+        [ "$("$BB" cat /sys/class/block/vda/serial)" = nasfloe-smb-fixture ] ||
+        fail "missing disposable test disk"
+
+    case "$phase" in
+        seed) run /usr/sbin/mke2fs -q -F -t ext4 /dev/vda ;;
+        verify) ;;
+        *) fail "invalid boot phase" ;;
+    esac
+    run "$BB" mount -t ext4 /dev/vda "$MOUNT"
+
+    # Unix identities are baked into the fixture boot hook. Samba credentials
+    # are created on the state disk only on the first boot.
+    printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'nobody:x:65534:65534:nobody:/:/bin/false' \
+        'reader:x:1901:1901:reader:/:/bin/false' 'writer:x:1902:1902:writer:/:/bin/false' >/etc/passwd
+    printf '%s\n' 'root:x:0:' 'nogroup:x:65534:' 'reader:x:1901:' 'writer:x:1902:' >/etc/group
+    printf '%s\n' 'passwd: files' 'group: files' 'hosts: files' >/etc/nsswitch.conf
+    run "$BB" ln -sf busybox /bin/sh
+    if [ "$phase" = seed ]; then
+        run "$BB" mkdir -m 0700 "$MOUNT/private" "$MOUNT/state"
+        run "$BB" mkdir "$MOUNT/share"
+        run "$BB" chown 1902:1902 "$MOUNT/share"
+        run "$BB" chmod 0755 "$MOUNT/share"
+        for account in reader writer; do
+            password=$("$BB" sed -n 's/^password = //p' "/nasfloe-test/$account.auth")
+            [ -n "$password" ] || fail "missing fixture credentials"
+            printf '%s\n%s\n' "$password" "$password" |
+                smbpasswd -c "$CONF" -s -a "$account" || fail "cannot provision $account"
+        done
+    else
+        [ -s "$MOUNT/private/passdb.tdb" ] || fail "credential database missing after reboot"
+    fi
+
+    run smbd --version
+    smbd --foreground --no-process-group --configfile="$CONF" --debug-stdout &
+    server=$!
+    if [ "$role" = server ]; then
+        # The host sends this token over serial only after the remote guest
+        # has shut down successfully. Samba stays available for all checks.
+        IFS= read -r finish && [ "$finish" = fixture-finished ] || fail "missing host completion"
+        checksum=$("$BB" sha256sum "$MOUNT/share/surviving")
+        run "$BB" kill "$server"
+        wait "$server" || true
+        run "$BB" sync
+        run "$BB" umount "$MOUNT"
+        printf 'NASFLOE_SMB_OK %s %s\n' "$phase" "${checksum%% *}"
+        run "$BB" poweroff -f
+        exit 0
+    fi
 fi
 
 cd /run/smb-test || fail "cannot enter client directory"
-run smbd --version
-smbd --foreground --no-process-group --configfile="$CONF" --debug-stdout &
-server=$!
 client() {
     timeout_command="$1"
     shift
-    "$BB" timeout 8 smbclient //FIXTURE/fixture -I 127.0.0.1 -p 445 -s "$CONF" \
+    "$BB" timeout 8 smbclient //FIXTURE/fixture -I "$address" -p 445 -s "$CONF" \
         --use-kerberos=off "$@" -c "$timeout_command"
 }
 
@@ -107,7 +150,7 @@ deny_reader() {
 read_attempt=0
 until client ls -n writer-client -A /nasfloe-test/writer.auth >ready.log 2>&1; do
     read_attempt=$((read_attempt + 1))
-    if [ "$read_attempt" -ge 10 ]; then fail "$("$BB" cat ready.log)"; fi
+    if [ "$read_attempt" -ge 20 ]; then fail "$("$BB" cat ready.log)"; fi
     run "$BB" sleep 1
 done
 
@@ -145,9 +188,11 @@ writer 'del disposable'
 deny NT_STATUS_OBJECT_NAME_NOT_FOUND 'get disposable missing-copy' -A /nasfloe-test/writer.auth
 
 checksum=$("$BB" sha256sum baseline)
-run "$BB" kill "$server"
-wait "$server" || true
-run "$BB" sync
-run "$BB" umount "$MOUNT"
+if [ "$role" = loopback ]; then
+    run "$BB" kill "$server"
+    wait "$server" || true
+    run "$BB" sync
+    run "$BB" umount "$MOUNT"
+fi
 printf 'NASFLOE_SMB_OK %s %s\n' "$phase" "${checksum%% *}"
 run "$BB" poweroff -f
