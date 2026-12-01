@@ -34,10 +34,15 @@ finish() {
 server() {
     check_closed
     dev=/dev/vda
-    [ "$(cat /sys/class/block/vda/serial)" = nasfloe-smb-test ] || failed "wrong disk"
+    if grep -qw nasfsmb_disk_root=1 /proc/cmdline; then
+        awk '$2 == "/" && $3 == "ext4" && $4 ~ /^ro(,|$)/ {found=1} END {exit !found}' /proc/mounts ||
+            failed "system root is not readonly ext4"
+        dev=/dev/vdb
+    fi
+    [ "$(cat "/sys/class/block/${dev##*/}/serial")" = nasfloe-smb-test ] || failed "wrong disk"
     label=$(blkid "$dev") || failed "unreadable volume label"
     case "$label" in *' LABEL="NASFSMBTEST"'*) ;; *) failed "wrong volume label" ;; esac
-    mkdir /data
+    [ -d /data ] || mkdir /data
     mount -t ext4 -o nosuid,nodev,noexec "$dev" /data
     chmod 0755 /data
     addgroup -g 1200 nasfwriter
@@ -99,7 +104,7 @@ smb() {
 client() {
     ip addr add 192.0.2.2/30 dev eth0
     ip link set eth0 up
-    chmod 0644 /nasfsmb-data
+    [ -r /nasfsmb-data ] || failed "fixture payload is unreadable"
     if [ "$phase" = seed ]; then
         command='put /nasfsmb-data payload.bin'
         user=nasfwriter

@@ -135,6 +135,32 @@ during the two persistence boots in one run. These are Linux samples, not
 RSS or peak consumption. This result describes the optional native profile,
 not the minimal core, and is not a minimum-RAM guarantee on real hardware.
 
+### Disk-backed system at 128 MiB
+
+The optional native defconfig also generates an 80 MiB `rootfs.ext4`.
+Use it for the disposable no-initramfs regression:
+
+```sh
+python3 tests/native-smb-persistence.py "$work/out/images" --ram 128 --disk-root
+```
+
+This variant needs host `debugfs` as well. The runner copies the generated
+ext4 image into a private temporary directory and adds a test-only init
+and credentials. It attaches that copy read-only to both guests and keeps
+the writable data disk separate on the server. It verifies the system
+disk's SHA-256 before and after the tests. Guest init places temporary
+configuration and logs on tmpfs, and the guest serial logs are separate
+from the initramfs tests in `test-logs/native-smb-disk-128MiB`.
+
+Both cold boots passed at 128 MiB per guest, including authenticated SMB3
+reads, writing with the writer account, denied writes with the reader
+account, and unchanged payload SHA-256. The server had about 79 MiB of
+`MemAvailable` during both persistence boots. Unlike the initramfs path,
+the disk-backed path doesn't unpack the full userland into RAM at boot.
+This is a QEMU regression using direct kernel boot and test-only init;
+it does not integrate the native ext4 image into the UEFI installer or
+signed A/B updates and is not a minimum-memory claim for real hardware.
+
 ## Inspect an explicitly mounted data volume
 
 Inside the optional profile, run the following command after mounting the
