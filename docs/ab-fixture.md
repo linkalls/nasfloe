@@ -79,6 +79,13 @@ This harness requires Python's `cryptography` package on the host. It builds
 two distinct slot B images, signs their manifests with an ephemeral key, and
 stages the exact verified bytes only into B on disposable host files. A modified
 payload is rejected without changing the disk. No key is persisted or shipped.
+The promotion fixture starts with the trial flag off. It models an interrupted
+stage by persisting half the signed payload, checks that activation rejects the
+result without writes, and cold-boots A. It also cold-boots A after staging the
+complete verified payload but before arming, and compares the whole disk before
+and after both boots. Only after staging, syncing and readback verification does
+the host change the EFI trial flag. This does not model a cut during the EFI
+flag write or guarantee atomic activation on physical hardware.
 
 Each trial consumes the armed EFI flag before loading B. One trial with missing
 settings and one trial with a signed payload whose embedded release disagrees

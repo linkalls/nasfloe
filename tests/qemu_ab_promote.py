@@ -38,6 +38,7 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     shutil.copyfile(source, baseline)
     offsets = slot_offsets(baseline)
     efi = work / "BOOTX64.EFI"
+    unarmed = work / "unarmed.env"
     armed = work / "armed.env"
     good = work / "good.env"
     ready = work / "settings.conf"
@@ -53,12 +54,13 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     tool(tools / "bin/grub-mkimage", "-d", grub_modules, "-O", "x86_64-efi",
          "-o", efi, "-p", "/EFI/BOOT", "boot", "linux", "fat", "part_gpt",
          "normal", "serial", "test", "echo", "loadenv", "ext2")
-    for env, flag in ((armed, "nasfloe_trial=1"), (good, "nasfloe_boot_good=B-10")):
+    for env, flag in ((unarmed, "nasfloe_trial=0"), (armed, "nasfloe_trial=1"),
+                      (good, "nasfloe_boot_good=B-10")):
         tool(tools / "bin/grub-editenv", env, "create")
         tool(tools / "bin/grub-editenv", env, "set", flag)
     mcopy(baseline, ESP, efi, "::/EFI/BOOT/BOOTX64.EFI")
     mcopy(baseline, ESP, config, "::/EFI/BOOT/grub.cfg")
-    mcopy(baseline, ESP, armed, "::/EFI/BOOT/grubenv")
+    mcopy(baseline, ESP, unarmed, "::/EFI/BOOT/grubenv")
 
     signer = Ed25519PrivateKey.generate()
     key = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -83,12 +85,13 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
         tool(tools / "bin/mcopy", "-o", "-i", slot_image, initrd, "::rootfs.cpio.gz")
         return slot_image.read_bytes()
 
-    def stage_release(disk: Path, payload: bytes) -> None:
+    def stage_release(disk: Path, payload: bytes) -> bytes:
         manifest = signed_manifest(BOARD, "10", payload)
         expected = range_digest(disk, offsets[B], payload)
         stage(disk, payload, manifest, signer.sign(manifest), key)
         if checksum(disk) != expected:
             raise RuntimeError("signed staging changed bytes outside slot B")
+        return expected
 
     payload = build_slot(b"10")
     incorrect_payload = build_slot(b"11")
@@ -103,26 +106,35 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     else:
         raise RuntimeError("tampered update was accepted")
 
-    wrong = work / "wrong-release.img"
-    shutil.copyfile(baseline, wrong)
-    stage_release(wrong, incorrect_payload)
-    stage_release(baseline, payload)
-
     flags = armed.read_bytes()
-    consumed = flags.replace(b"nasfloe_trial=1\n", b"nasfloe_trial=0\n")
+    consumed = unarmed.read_bytes()
+    if flags.replace(b"nasfloe_trial=1\n", b"nasfloe_trial=0\n") != consumed:
+        raise RuntimeError("fixture flags differ beyond the expected trial byte")
     contents = baseline.read_bytes()
-    start = contents.find(flags, offsets[ESP])
-    if start < offsets[ESP] or start + len(flags) > offsets[ESP] + 40 * 1024**2:
-        raise RuntimeError("could not find the contiguous armed EFI environment")
-    if contents.find(flags, start + 1) != -1:
-        raise RuntimeError("multiple copies of the armed EFI environment block")
-    standard = work / "consumed.img"
-    with standard.open("wb") as f:
-        f.write(contents[:start])
-        f.write(consumed)
-        f.write(contents[start + len(flags):])
+    start = contents.find(consumed, offsets[ESP])
+    if start < offsets[ESP] or start + len(consumed) > offsets[ESP] + 40 * 1024**2:
+        raise RuntimeError("could not find the contiguous unarmed EFI environment")
+    if contents.count(consumed) != 1:
+        raise RuntimeError("multiple copies of the unarmed EFI environment block")
     del contents
     state = offsets[STATE]
+
+    def arm(disk: Path, verified_digest: bytes) -> None:
+        # Fixture host owns this private file. This is not a real block-device operation.
+        if checksum(disk) != verified_digest:
+            raise ValueError("disk no longer matches verified stage")
+        expected = range_digest(disk, start, flags)
+        with disk.open("r+b") as fd:
+            fd.seek(start)
+            if fd.read(len(consumed)) != consumed:
+                raise ValueError("trial was not unarmed")
+            fd.seek(start)
+            if fd.write(flags) != len(flags):
+                raise OSError("short fixture activation write")
+            fd.flush()
+            os.fsync(fd.fileno())
+        if checksum(disk) != expected:
+            raise RuntimeError("arming changed bytes outside the EFI flag")
 
     def cold_trial(disk: Path, marker: bytes, label: str, *, cut_power: bool = False) -> None:
         variables = work / f"{label}.fd"
@@ -177,6 +189,45 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
                          label=f"promote-{label}", expected=(marker, b"nasfloe_slot=" + slot),
                          forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED, CUT,
                                     b"nasfloe_slot=" + (b"A" if slot == b"B" else b"B")))
+
+    # An interrupted copy may have already persisted some of the payload.
+    # Model that boundary without changing the EFI flag or the state partition.
+    partial = work / "partial-stage.img"
+    shutil.copyfile(baseline, partial)
+    prefix = payload[:SLOT_BYTES // 2]
+    partial_expected = range_digest(partial, offsets[B], prefix)
+    complete_expected = range_digest(baseline, offsets[B], payload)
+    if partial_expected in (baseline_digest, complete_expected):
+        raise RuntimeError("fixture prefix does not produce a distinct partial stage")
+    with partial.open("r+b") as fd:
+        fd.seek(offsets[B])
+        if fd.write(prefix) != len(prefix):
+            raise OSError("short partial fixture write")
+        fd.flush()
+        os.fsync(fd.fileno())
+    try:
+        arm(partial, complete_expected)
+    except ValueError as error:
+        if str(error) != "disk no longer matches verified stage" or checksum(partial) != partial_expected:
+            raise RuntimeError("arming rejection touched the partial stage") from error
+    else:
+        raise RuntimeError("incomplete stage was armed")
+    login(partial, b"A", PRIOR, "partial-stage")
+    if checksum(partial) != partial_expected:
+        raise RuntimeError("partial-stage boot wrote to disk")
+
+    wrong = work / "wrong-release.img"
+    shutil.copyfile(baseline, wrong)
+    arm(wrong, stage_release(wrong, incorrect_payload))
+    verified = stage_release(baseline, payload)
+    if verified != complete_expected:
+        raise RuntimeError("verification disagreed with the expected staged image")
+    login(baseline, b"A", PRIOR, "staged-unarmed")
+    if checksum(baseline) != verified:
+        raise RuntimeError("verified but unarmed boot wrote to disk")
+    standard = work / "consumed.img"
+    shutil.copyfile(baseline, standard)
+    arm(baseline, verified)
 
     denied = work / "not-ready.img"
     shutil.copyfile(baseline, denied)
