@@ -120,7 +120,9 @@ inputs without applying them. The OS still cannot apply or roll back updates.
 ### Two-slot boot-load fallback
 
 The [A/B boot fixture](ab-fixture.md) boots B if GRUB cannot load A. It does
-not implement signed installation or automatic recovery after a kernel hang.
+not implement signed installation. An opt-in QEMU test now demonstrates
+automatic recovery after a trial stalls **after** arming an emulated watchdog.
+That does not cover a hang before activation or validate a physical watchdog.
 A separate trial test forces an early B kernel panic, then verifies the
 following two boots select A. Another test stages signed bytes into a
 disposable B partition, rejects a release mismatch or missing settings, and

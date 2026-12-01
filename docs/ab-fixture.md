@@ -112,4 +112,28 @@ recovers ext4 on a separately extracted copy and verifies the settings and
 temporary file against their originals, with no published acknowledgement.
 This covers a cut at that one boundary, not arbitrary power loss, recovery
 from a damaged EFI partition, or automatic retries. The stock image has
-no watchdog or in-OS updater.
+no in-OS updater.
+
+### Watchdog-triggered rollback
+
+Pass `--watchdog` to `tests/qemu_ab_promote.py` after rebuilding the kernel,
+UEFI image, and A/B fixture. This adds a disposable QEMU i6300esb device
+configured to reset the VM on timeout. The normal image includes the optional
+driver module but does not start a watchdog.
+
+The signed trial in B validates the test settings, unmounts them without
+writes, opens the watchdog, confirms it is active and deliberately stops
+feeding it before acknowledging the boot. The harness requires QEMU's QMP
+`WATCHDOG` (action `reset`) followed by `RESET` and then A reaching its login
+prompt in the same QEMU process. It does not send a reboot command. A cold
+boot also selects A. Whole-image SHA-256 checks require that the trial flag
+is the only disk change, including no change to settings or either slot.
+
+This models an unresponsive readiness path **after** watchdog activation.
+It cannot prove recovery if the kernel hangs before the driver is armed,
+physical watchdog compatibility or a production watchdog policy. For the
+underlying interfaces see [QEMU's watchdog options][qemu-watchdog] and the
+[Linux watchdog API][linux-watchdog].
+
+[qemu-watchdog]: https://www.qemu.org/docs/master/system/qemu-manpage.html
+[linux-watchdog]: https://docs.kernel.org/watchdog/watchdog-api.html

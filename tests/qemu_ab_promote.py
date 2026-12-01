@@ -2,6 +2,7 @@
 """Exercise health-gated boot promotion on disposable UEFI disk images."""
 import argparse
 import gzip
+import json
 import os
 import selectors
 import shutil
@@ -28,6 +29,7 @@ ACK = b"NASFLOE_PROMOTION_ACKNOWLEDGED"
 FAILED = b"NASFLOE_PROMOTION_FAILED"
 WRONG = b"NASFLOE_PROMOTION_WRONG_RELEASE"
 CUT = b"NASFLOE_PROMOTION_CUT_BEFORE_RENAME"
+WATCHDOG = b"NASFLOE_PROMOTION_WATCHDOG_ARMED"
 
 
 def run(args: argparse.Namespace, work: Path, source: Path) -> None:
@@ -136,17 +138,20 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
         if checksum(disk) != expected:
             raise RuntimeError("arming changed bytes outside the EFI flag")
 
-    def cold_trial(disk: Path, marker: bytes, label: str, *, cut_power: bool = False) -> None:
+    def trial_command(disk: Path, label: str, serial: str) -> list[str]:
         variables = work / f"{label}.fd"
         shutil.copyfile(args.ovmf_vars, variables)
-        cmd = [args.qemu, "-machine", "q35,accel=tcg", "-m", str(args.ram), "-smp", "2",
-               "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
-               "-nic", "none", "-no-reboot",
+        return [args.qemu, "-machine", "q35,accel=tcg", "-m", str(args.ram), "-smp", "2",
+               "-nodefaults", "-display", "none", "-serial", serial, "-monitor", "none",
+               "-nic", "none",
                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={args.ovmf_code}",
                "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
                "-device", "ich9-ahci,id=sata",
                "-drive", f"if=none,id=os,format=raw,cache=directsync,file={disk}",
                "-device", "ide-hd,drive=os,bus=sata.0,bootindex=1"]
+
+    def cold_trial(disk: Path, marker: bytes, label: str, *, cut_power: bool = False) -> None:
+        cmd = trial_command(disk, label, "stdio") + ["-no-reboot"]
         log = IMAGE_DIR.parent / "test-logs" / f"promote-{args.ram}MiB-{label}.log"
         log.parent.mkdir(exist_ok=True)
         if cut_power:
@@ -181,13 +186,13 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
                 or not (0 <= trace.find(TRIAL) < trace.find(b"nasfloe_slot=B nasfloe_trial_release=10")
                         < trace.find(marker))
                 or any(blocked != marker and blocked in trace for blocked in
-                       (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A", ACK, REJECTED, WRONG, CUT))):
+                       (FAILED, PRIOR, COMMITTED, b"nasfloe_slot=A", ACK, REJECTED, WRONG, CUT, WATCHDOG))):
             raise RuntimeError(f"trial did not report expected status: {log}")
 
     def login(disk: Path, slot: bytes, marker: bytes, label: str) -> None:
         verify_disk_boot(args.qemu, args.ram, disk, args.ovmf_code, args.ovmf_vars,
                          label=f"promote-{label}", expected=(marker, b"nasfloe_slot=" + slot),
-                         forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED, CUT,
+                         forbidden=(TRIAL, ACK, REJECTED, WRONG, FAILED, CUT, WATCHDOG,
                                     b"nasfloe_slot=" + (b"A" if slot == b"B" else b"B")))
 
     # An interrupted copy may have already persisted some of the payload.
@@ -238,13 +243,13 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
     if checksum(denied) != checksum(standard):
         raise RuntimeError("rollback changed the disk")
 
-    def install_settings(disk: Path, state_img: Path, *, power_cut: bool = False) -> None:
+    def install_settings(disk: Path, state_img: Path, *, marker: str | None = None) -> None:
         with disk.open("r+b") as f:
             f.seek(state)
             state_img.write_bytes(f.read(STATE_BYTES))
             tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} settings.conf", state_img)
-            if power_cut:
-                tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} power-cut-fixture", state_img)
+            if marker:
+                tool(tools / "sbin/debugfs", "-w", "-R", f"write {ready} {marker}", state_img)
             f.seek(state)
             f.write(state_img.read_bytes())
 
@@ -264,7 +269,7 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
 
     interrupted = work / "interrupted.img"
     shutil.copyfile(baseline, interrupted)
-    install_settings(interrupted, work / "interrupted-seed.ext4", power_cut=True)
+    install_settings(interrupted, work / "interrupted-seed.ext4", marker="power-cut-fixture")
     cold_trial(interrupted, CUT, "cut-before-rename", cut_power=True)
     if outside_state(interrupted, state) != outside_state(standard, state):
         raise RuntimeError("interrupted promotion touched A, B, GPT or other EFI bytes")
@@ -292,6 +297,18 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
             or b"boot-good.env" in names or recovered_tmp.read_bytes() != good.read_bytes()
             or recovered_settings.read_bytes() != ready.read_bytes()):
         raise RuntimeError("unexpected persisted acknowledgement or lost settings after the cut")
+
+    if args.watchdog:
+        hung = work / "watchdog.img"
+        shutil.copyfile(baseline, hung)
+        install_settings(hung, work / "watchdog-state.ext4", marker="watchdog-hang-fixture")
+        expected = range_digest(hung, start, consumed)
+        watchdog_trial(args, hung, trial_command)
+        if checksum(hung) != expected:
+            raise RuntimeError("watchdog recovery changed bytes outside the consumed flag")
+        login(hung, b"A", PRIOR, "watchdog-cold")
+        if checksum(hung) != expected:
+            raise RuntimeError("cold boot after watchdog recovery changed the disk")
 
     healthy = work / "ready.img"
     shutil.copyfile(baseline, healthy)
@@ -326,11 +343,57 @@ def run(args: argparse.Namespace, work: Path, source: Path) -> None:
         raise RuntimeError("fallback after a committed slot load failure wrote to disk")
 
 
+def watchdog_trial(args, disk, trial_command) -> None:
+    label = f"promote-{args.ram}MiB-watchdog"
+    logs = IMAGE_DIR.parent / "test-logs"
+    serial, qmp, err = (logs / f"{label}.{suffix}" for suffix in ("log", "qmp", "err"))
+    command = trial_command(disk, label, f"file:{serial}") + [
+        "-device", "i6300esb", "-watchdog-action", "reset", "-qmp", "stdio",
+    ]
+    serial.write_bytes(b"")
+    with qmp.open("wb") as monitor, err.open("wb") as stderr, subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=monitor, stderr=stderr) as guest:
+        try:
+            assert guest.stdin is not None
+            guest.stdin.write(b'{"execute":"qmp_capabilities","id":"enable"}\n')
+            guest.stdin.flush()
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline and guest.poll() is None:
+                if serial.exists() and b"nasfloe login:" in serial.read_bytes():
+                    guest.stdin.write(b'{"execute":"quit","id":"done"}\n')
+                    guest.stdin.flush()
+                    if guest.wait(timeout=5) != 0:
+                        raise RuntimeError(f"watchdog VM exited unsuccessfully: {err}")
+                    break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError(f"watchdog VM did not return to a login: {serial}, {qmp}, {err}")
+        finally:
+            if guest.poll() is None:
+                guest.kill()
+                guest.wait(timeout=5)
+    trace = serial.read_bytes()
+    sequence = (TRIAL, b"nasfloe_slot=B nasfloe_trial_release=10", WATCHDOG, PRIOR,
+                b"nasfloe_slot=A", b"nasfloe login:")
+    positions = [trace.find(event) for event in sequence]
+    if (any(p < 0 for p in positions) or positions != sorted(set(positions))
+            or any(trace.count(m) != 1 for m in (TRIAL, WATCHDOG, PRIOR, b"nasfloe login:"))
+            or any(m in trace for m in (ACK, COMMITTED, REJECTED, WRONG, FAILED, CUT))):
+        raise RuntimeError(f"watchdog recovery did not boot A after a hung B: {serial}")
+    events = [json.loads(line) for line in qmp.read_text().splitlines() if line]
+    resets = [event for event in events if event.get("event") in ("WATCHDOG", "RESET")]
+    if ([event["event"] for event in resets] != ["WATCHDOG", "RESET"]
+            or resets[0].get("data", {}).get("action") != "reset"
+            or not any(event.get("id") == "done" and "return" in event for event in events)):
+        raise RuntimeError(f"did not observe exactly one watchdog-triggered VM reset: {qmp}")
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--ovmf-code", required=True, type=Path)
     cli.add_argument("--ovmf-vars", required=True, type=Path)
     cli.add_argument("--ram", type=int, choices=(256, 512), default=256)
+    cli.add_argument("--watchdog", action="store_true", help="also test recovery after a hung trial")
     args = cli.parse_args()
     args.ovmf_code = args.ovmf_code.resolve()
     args.qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))

@@ -36,6 +36,20 @@ if [ ! -f /nasfloe-state/settings.conf ] ||
     exit 0
 fi
 nasfloectl disks --json >/dev/null
+if [ -f /nasfloe-state/watchdog-hang-fixture ]; then
+    # No ext4 writes or published acknowledgement before the timed reset.
+    umount /nasfloe-state
+    modprobe i6300esb heartbeat=6
+    [ "$(cat /sys/class/watchdog/watchdog0/identity)" = "i6300ESB timer" ]
+    [ "$(cat /sys/class/watchdog/watchdog0/timeout)" = 6 ]
+    [ -c /dev/watchdog0 ]
+    exec 9>/dev/watchdog0
+    [ "$(cat /sys/class/watchdog/watchdog0/state)" = active ]
+    printf 1 >&9
+    echo NASFLOE_PROMOTION_WATCHDOG_ARMED
+    # Keep the descriptor open but stop all keepalives. No guest reboot call.
+    while :; do sleep 60; done
+fi
 umount /nasfloe-state
 mount -t ext4 /dev/sda4 /nasfloe-state
 [ ! -e /nasfloe-state/boot-good.env ]
