@@ -65,3 +65,50 @@ itself. It does not persist release counters, confirm a healthy new boot,
 verify authenticity at boot time, or integrate RAUC. The trial-crash test
 is separate and forces a reset from the host. Do not use the test manifest
 or test keys as a production update format.
+
+## Read-only slot observation in the A/B guest
+
+Run the standalone utility inside the booted development fixture with
+`sh /path/to/guest_slot_preflight.sh`. It reads `/proc/cmdline` and
+`/sys/block` using the guest's shell, cat, and awk. It takes a second
+snapshot before reporting the result and does not open a block device.
+
+A result with status `observed` and exit code 0 reports the guest's A/B
+boot marker, the corresponding partition number and kernel major:minor,
+and the other slot's identity on the same visible disk. The utility expects
+one visible partitioned disk with the fixture's four partition names,
+numbers, and sector extents. An unpartitioned disk does not participate.
+The report includes the parent disk's major:minor and kernel disk sequence
+to identify the observed disk instance.
+
+Missing, duplicate, or unsupported boot markers, layout mismatches,
+multiple partitioned disks, incomplete reads, and changed snapshots yield
+exit code 1 and null slot identities. The boot marker and partition metadata
+are development fixture observations. The utility does not establish boot
+provenance, validate slot contents, or say whether a slot is safe to modify.
+`mutations_authorized` is always false. This utility takes no update bundle
+or release policy and does not extend the host signature check or install
+an update command in the image.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_guest_slot_preflight.py' -v
+```
+
+The deterministic tests run the same entry point with `--fixture-root` and
+supply synthetic procfs and sysfs inputs. These reports carry
+`source=fixture_input`. The default entry point uses the live guest paths
+and reports `source=guest`.
+
+```sh
+sh scripts/build-image.sh
+sh scripts/build-ab-fixture.sh
+python3 -B tests/qemu_ab_slot_preflight.py --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+The QEMU harness adds the utility to the initramfs in a disposable copy of
+both slots. It runs the default entry point at guest startup and checks the
+serial report on the A boot and again after the harness breaks A's FAT boot
+sector to force B fallback. The boot helper compares the whole disposable
+disk before and after each boot. The harness checks that the source image
+is unchanged.
