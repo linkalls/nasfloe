@@ -111,3 +111,47 @@ The persistence configuration is injected only into this regression. It
 proves the native Samba backend can retain the test accounts and real files
 on an ext4 data volume. It does not turn on persistent enrollment, filesystem
 ACL editing, managed shares, or LAN listeners in the shipped profile.
+
+## Inspect an explicitly mounted data volume
+
+Inside the optional profile, run the following command after mounting the
+development data disk at `/data`.
+
+```sh
+native-smb preflight /data
+```
+
+Exit status zero records a point-in-time observation of the layout used in
+the persistence regression. The command reads mount information and filesystem
+metadata. Enrollment and service startup remain separate administrator actions.
+
+The supported volume is an ext4 filesystem labeled `NASFSMBTEST`, occupying a
+direct, unpartitioned disk. Its filesystem root must appear exactly once in
+the current mount namespace, at `/data`, with `nodev,nosuid,noexec`. Both
+read-only and read-write mounts can be inspected. Nested mounts, bind aliases
+(including an alias of `/nasfloe-state`), stacked devices, partitioned system
+media and the `NASFLOE_STATE` label fail the check.
+
+| Directory | Numeric owner and group | Mode |
+| --- | --- | --- |
+| `/data` | 0:0 | 0755 |
+| `/data/private` | 0:0 | 0700 |
+| `/data/share` | 1200:1200 | 0755 |
+
+The helper opens each directory without following symlinks and checks its
+mount ID. It rejects extended attributes (including stored POSIX ACLs) and
+filesystem flags other than extents and directory indexing. It does not
+inspect share contents. A successful observation grants no authority to
+modify the disk or start a listener.
+
+To run the regression on a rebuilt native image, use a Linux host with QEMU,
+Python 3.11+, `mkfs.ext4` and a temporary directory supporting user xattrs.
+
+```sh
+python3 tests/native-smb-preflight.py "$work/out/images"
+```
+
+The test boots one guest with networking disabled and two temporary regular
+files as snapshot-backed disks. It checks both accepted mount modes, checks
+that each rejected layout fails for the expected reason, and verifies the
+backing-file digests after shutdown.

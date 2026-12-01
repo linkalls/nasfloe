@@ -9,6 +9,8 @@ test -x "$target/usr/bin/smbpasswd"
 test -d "$target/etc/init.d"
 rm -f -- "$target/etc/init.d/S91smb"
 install -D -m 0755 "$board/native-smb" "$target/usr/sbin/native-smb"
+"$HOST_DIR/bin/x86_64-linux-gcc" -std=c11 -Os -Wall -Wextra -Werror \
+    "$board/native-smb-preflight.c" -o "$target/usr/sbin/native-smb-preflight"
 install -D -m 0644 "$board/smb.conf" "$target/etc/samba/smb.conf"
 install -d -m 0755 "$target/srv/native-smb"
 printf '%s\n' 'Nasfloe native SMB fixture' > "$target/srv/native-smb/marker.txt"
