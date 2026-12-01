@@ -89,3 +89,25 @@ For the remote phase the guest changes its own temporary interface binding
 to 192.0.2.1. The client checks a marker read, a denied write, anonymous
 access denial, and rejection of SMB2. The credential is generated for that
 run and both guests and their credential overlay are disposable.
+
+## Verify a data volume across cold boots
+
+```sh
+python3 tests/native-smb-persistence.py "$work/out/images"
+```
+
+This regression also needs host `mkfs.ext4`. It creates a temporary regular
+file and formats it as ext4; it does not accept a host device as an input.
+Two distinct server processes boot from the same clean kernel/initramfs and
+attach that same virtual data disk. The first server enrolls two Samba
+accounts and allows the writer to upload a generated 64 KiB file. The second
+server uses the persisted Samba databases, without re-enrolling either
+account. In each boot a separate client on a private socketpair reads
+the file with the reader account, compares the bytes and prints its SHA-256.
+It also checks that the reader cannot write and that the writer can. The
+server verifies the file and share directory owner, then unmounts cleanly.
+
+The persistence configuration is injected only into this regression. It
+proves the native Samba backend can retain the test accounts and real files
+on an ext4 data volume. It does not turn on persistent enrollment, filesystem
+ACL editing, managed shares, or LAN listeners in the shipped profile.
