@@ -2,6 +2,8 @@
 mod firmware;
 mod loader_esp;
 mod local;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod nvme_health;
 mod protection;
 mod raid;
 mod raid_watch;
@@ -156,8 +158,14 @@ fn main() {
     } else if args == ["loader-esp", "--json"] {
         loader_esp::run(&mut out)
     } else if let [cmd, flag, id, seq] = args.as_slice() {
-        if cmd != "install-preview" || flag != "--json" { usage(); }
-        protection::preview(&mut out, id.to_str().unwrap_or_else(|| usage()), seq.to_str().unwrap_or_else(|| usage()))
+        match (cmd.to_str(), flag.to_str(), id.to_str(), seq.to_str()) {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            (Some("nvme-health"), Some("--json"), Some(name), Some(serial)) =>
+                nvme_health::run(name, serial, &mut out),
+            (Some("install-preview"), Some("--json"), Some(id), Some(seq)) =>
+                protection::preview(&mut out, id, seq),
+            _ => usage(),
+        }
     } else {
         let (kind, via_local) = match args.as_slice() {
             [cmd, flag] if flag == "--json" => (cmd, false),
@@ -183,7 +191,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl nvme-health --json <nvmeN> <serial> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 

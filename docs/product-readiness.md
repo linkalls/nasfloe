@@ -118,6 +118,23 @@ remaining virtual disk can independently recover the synced files after
 resync, without writing to the member. This is not product-level auto-import.
 See [Linux MD sysfs documentation](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).
 
+### On-demand NVMe health report
+
+On a development console, `nasfloectl nvme-health --json nvme0 SERIAL`
+reads one subsystem-wide health log from an explicitly selected PCIe
+controller with the exact serial. It requires permission for the kernel
+NVMe admin ioctl (typically a privileged local shell). The device is
+opened read-only, and the fixed Get Log Page request retains asynchronous
+events rather than acknowledging them. The command does not run a self-test
+or grant disk-write permission. Output includes the serial; do not share it
+without redacting that value.
+
+This does not monitor SATA, USB bridges, NVMe over Fabrics, or send alerts.
+A drive may not support the report. Counters and wear estimates are the
+controller's reports, not a verdict about drive reliability. The QEMU
+test verifies the read-only report and invalid input rejection, not any
+measurements on physical drives.
+
 ### Independent-disk recovery
 
 The [independent-disk recovery test](backup-validation.md) restores fixture files

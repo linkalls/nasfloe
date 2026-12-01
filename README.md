@@ -70,6 +70,14 @@ nasfloectl protection --json
 nasfloectl raid --json
 ```
 
+To query one live PCIe NVMe controller in an x86-64 Linux guest, pass its controller name and exact serial from the controller's sysfs `serial` attribute, omitting space padding. The QEMU fixture uses this command.
+
+```sh
+nasfloectl nvme-health --json nvme0 nasfloe-nvme-fixture
+```
+
+This one-shot command reads the 512-byte subsystem SMART / Health Information log with a two-second command timeout and retains asynchronous events. The report contains the controller name, device numbers and serial, plus the raw warning byte, the composite temperature in kelvins (zero is emitted as `null`), spare and wear percentages, and decimal strings for 128-bit counters. A failed query exits nonzero without a report. Run `python3 tests/qemu_nvme_health.py` after building the image to check the CLI against one disposable QEMU namespace.
+
 On the Linux build host:
 
 ```sh
