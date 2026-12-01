@@ -35,6 +35,37 @@ persistent settings, administrator enrollment, or in-OS updates.
 Real devices require those checks before exposing a write path. Never use a
 missing partition table or device name alone as permission to erase.
 
+### Boot the installer from virtual USB
+
+After building the normal UEFI image, run:
+
+```sh
+python3 tests/qemu_install.py --usb --ram 256 \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+This opt-in fixture builds a private GPT USB image with two partitions.
+OVMF boots the GRUB fallback loader from the first partition through QEMU
+XHCI. GRUB loads the test initramfs. The second partition contains the
+complete stock GPT installation payload. Both travel on the same read-only
+virtual USB stick. The installer VM has networking disabled.
+
+The serial prompt identifies the target by its fixture serial and sector
+count. The harness tests cancellation on a blank target and on one with
+data, then tries approving the occupied target. Only the exact answer
+`INSTALL nf-install-target` on a blank, equal-sized, 512-byte-sector
+fixture permits copying. The guest checks the complete payload and blank
+target hashes and requires a separate sentinel disk. The host hashes the
+complete target, sentinel and USB image after every run. With the USB
+detached and fresh OVMF variables, it boots a byte-for-byte copy of the
+installed target alone and checks for the stock serial login. Per-stage
+logs are written under `out/test-logs/install-usb-*`. Add `--larger` to
+use the pre-sized 128 MiB payload described below.
+
+The serials and expected hashes describe a host-controlled QEMU topology.
+They do not authenticate physical devices. This test-only initramfs has
+no supported physical installation path.
+
 ### Larger 512-byte-sector target
 
 Add `--larger` to the fixture command to test a 128 MiB virtual target.

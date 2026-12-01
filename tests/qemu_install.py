@@ -74,18 +74,26 @@ def main() -> None:
     cli.add_argument("--ram", type=int, choices=(256, 512), default=256)
     cli.add_argument("--ovmf-code", required=True, type=Path)
     cli.add_argument("--ovmf-vars", required=True, type=Path)
+    cli.add_argument("--usb", action="store_true",
+                     help="boot the guarded serial installer and payload from private virtual USB media")
     cli.add_argument("--larger", action="store_true",
                      help="re-author the stock ESP into a 128 MiB 512-sector image before the fixture copy")
     args = cli.parse_args()
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     rootfs = IMAGE_DIR / "rootfs.cpio.gz"
     image = IMAGE_DIR / "nasfloe-x86_64-uefi.img"
-    if not qemu or not all(p.is_file() for p in (
-            rootfs, image, IMAGE_DIR / "bzImage", args.ovmf_code, args.ovmf_vars)):
+    inputs = [rootfs, image, args.ovmf_code, args.ovmf_vars]
+    if not args.usb:
+        inputs.append(IMAGE_DIR / "bzImage")
+    if not qemu or not all(p.is_file() for p in inputs):
         cli.error("need QEMU, both development images, and the OVMF code/vars files")
     code = args.ovmf_code.resolve()
     if "," in str(code):
         cli.error("OVMF code path cannot contain a comma")
+    if args.usb:
+        from qemu_install_usb import check_usb
+        check_usb(qemu, args.ram, image, rootfs, code, args.ovmf_vars, args.larger)
+        return
     overlay = b"".join((
         newc_entry("nasfloe-test", b"", 0o40755, 1),
         newc_entry("nasfloe-test/init", (ROOT / "tests/guest-install.sh").read_bytes(), 0o100755, 2),
