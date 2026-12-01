@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from fixture_gpt import expand_fixture, inspect
+from fixture_gpt import expand_fixture, inspect, inspect_native
 from qemu_raid1 import IMAGE_DIR, ROOT, newc_entry
 from qemu_uefi import checksum, verify_disk_boot
 
@@ -125,18 +125,29 @@ def console_run(cmd, mode, serial, sectors, marker, logpath):
         logpath.write_bytes(log)
 
 
-def check_usb(qemu, ram, stock, rootfs, code, vars_template, larger):
-    for path in (stock, rootfs, code, vars_template.resolve()):
+def check_usb(qemu, ram, stock, rootfs, code, vars_template, larger, *, native=None):
+    inputs = [stock, rootfs, code, vars_template.resolve()]
+    if native is not None:
+        if larger:
+            raise ValueError("native SMB test requires a same-size target")
+        inputs.append(native)
+    for path in inputs:
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("USB fixture inputs must be regular files")
     logdir = IMAGE_DIR.parent / "test-logs"
     logdir.mkdir(exist_ok=True)
-    label = f"install-usb-{'larger-' if larger else ''}{ram}MiB"
+    profile = "native-smb-" if native is not None else ("larger-" if larger else "")
+    label = f"install-usb-{profile}{ram}MiB"
     with tempfile.TemporaryDirectory(prefix="nasfloe-install-usb-", dir="/tmp") as scratch:
         tmp = Path(scratch)
         source_sha = checksum(stock)
         payload = tmp / "payload.img"
         source = expand_fixture(stock, tmp / "gpt", IMAGE_DIR.parent / "host/bin/genimage") if larger else stock
+        if native is not None:
+            source = native
+        image_sha = checksum(source)
+        validate = inspect_native if native is not None else inspect
+        layout = validate(source) if native is not None else None
         shutil.copyfile(source, payload)
         target, guard, occupied = (tmp / name for name in ("target.img", "guard.img", "occupied.img"))
         for path, tail in ((target, b""), (guard, b"preserve me"), (occupied, b"retain me")):
@@ -184,7 +195,19 @@ def check_usb(qemu, ram, stock, rootfs, code, vars_template, larger):
                 for path, wanted in expected_hashes.items():
                     if checksum(path) != wanted:
                         raise RuntimeError(f"unexpected disk contents in {path.name} during {mode}")
-        if checksum(stock) != source_sha or inspect(target) != inspect(payload):
-            raise RuntimeError("source or installed GPT/ESP changed")
-        verify_disk_boot(qemu, ram, target, code, vars_template, label=label + "-target")
+        if (checksum(stock) != source_sha or checksum(source) != image_sha
+                or checksum(payload) != image_sha or validate(target) != (layout or validate(payload))):
+            raise RuntimeError("source or installed GPT/partition contents changed")
+        if native is not None:
+            part_uuid = layout[1][1][2]
+            verify_disk_boot(
+                qemu, ram, target, code, vars_template, label=label + "-target",
+                expected=(f"root=PARTUUID={part_uuid}".encode(), b"rootflags=noload",
+                          b"Mounted root (ext4 filesystem) readonly"),
+                forbidden=(b" r/w.", b"Read-only file system"),
+                init_marker=b"Run /sbin/init as init process",
+                boot_marker=b"nasfloe_boot=native-disk",
+            )
+        else:
+            verify_disk_boot(qemu, ram, target, code, vars_template, label=label + "-target")
         print(f"USB INSTALL FIXTURE PASS ram={ram}MiB target_sha256={installed_sha.hex()}")

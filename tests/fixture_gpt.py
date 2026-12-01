@@ -1,4 +1,4 @@
-"""Verify and re-author the single-ESP, 512-byte-sector QEMU fixture only."""
+"""Verify 512-byte-sector QEMU fixtures; expand the single-ESP image only."""
 import hashlib
 import shutil
 import stat
@@ -13,6 +13,7 @@ GPT_ENTRIES = 128
 ENTRY_BYTES = 128
 TABLE_BYTES = GPT_ENTRIES * ENTRY_BYTES
 ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
+LINUX_DATA = uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le
 GPTH = struct.Struct("<8sIIIIQQQQ16sQIII")
 
 
@@ -21,7 +22,7 @@ def require(test, reason):
         raise ValueError("invalid fixture GPT: " + reason)
 
 
-def inspect(path: Path) -> tuple[int, int, uuid.UUID, uuid.UUID, bytes]:
+def _inspect_partitions(path: Path, types):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_size >= 4 * 1024 * 1024
             and info.st_size % SECTOR == 0, "expected a sector-aligned regular file")
@@ -56,19 +57,39 @@ def inspect(path: Path) -> tuple[int, int, uuid.UUID, uuid.UUID, bytes]:
 
         first, usable, disk_id, entries = table(1, last)
         require((first, usable, disk_id, entries) == table(last, 1), "GPT copies differ")
-        require(entries[:16] == ESP and entries[16:32] != bytes(16)
-                and entries[ENTRY_BYTES:] == bytes(TABLE_BYTES - ENTRY_BYTES), "expected one ESP")
-        start, end = struct.unpack_from("<QQ", entries, 32)
-        require(first <= start <= end <= usable, "ESP bounds")
-        stream.seek(start * SECTOR)
-        digest = hashlib.sha256()
-        remaining = length = (end - start + 1) * SECTOR
-        while remaining:
-            block = stream.read(min(remaining, 1024 * 1024))
-            require(bool(block), "truncated ESP")
-            digest.update(block)
-            remaining -= len(block)
-        return start * SECTOR, length, uuid.UUID(bytes_le=disk_id), uuid.UUID(bytes_le=entries[16:32]), digest.digest()
+        require(entries[len(types) * ENTRY_BYTES:] == bytes(TABLE_BYTES - len(types) * ENTRY_BYTES),
+                "unexpected additional partition")
+        parts = []
+        prior_end = first - 1
+        ids = {bytes(16), disk_id}
+        for index, kind in enumerate(types):
+            entry = entries[index * ENTRY_BYTES:(index + 1) * ENTRY_BYTES]
+            part_id = entry[16:32]
+            require(entry[:16] == kind and part_id not in ids, "partition type or UUID")
+            ids.add(part_id)
+            start, end = struct.unpack_from("<QQ", entry, 32)
+            require(prior_end < start <= end <= usable, "partition bounds or overlap")
+            prior_end = end
+            stream.seek(start * SECTOR)
+            digest = hashlib.sha256()
+            remaining = length = (end - start + 1) * SECTOR
+            while remaining:
+                block = stream.read(min(remaining, 1024 * 1024))
+                require(bool(block), "truncated partition")
+                digest.update(block)
+                remaining -= len(block)
+            parts.append((start * SECTOR, length, uuid.UUID(bytes_le=part_id), digest.digest()))
+        return uuid.UUID(bytes_le=disk_id), tuple(parts)
+
+
+def inspect(path: Path) -> tuple[int, int, uuid.UUID, uuid.UUID, bytes]:
+    disk_id, ((offset, length, part_id, digest),) = _inspect_partitions(path, (ESP,))
+    return offset, length, disk_id, part_id, digest
+
+
+def inspect_native(path: Path):
+    """Identify and hash both the ESP and Linux system partition."""
+    return _inspect_partitions(path, (ESP, LINUX_DATA))
 
 
 def expand_fixture(source: Path, scratch: Path, genimage: Path) -> Path:

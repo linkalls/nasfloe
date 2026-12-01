@@ -35,7 +35,8 @@ def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
                      ovmf_vars: Path, label: str = "uefi",
                      expected: tuple[bytes, ...] = (), forbidden: tuple[bytes, ...] = (),
                      init_marker: bytes = b"Run /init as init process", *,
-                     usb: bool = False, companion: Path | None = None) -> None:
+                     usb: bool = False, companion: Path | None = None,
+                     boot_marker: bytes = b"nasfloe_boot=uefi-disk") -> None:
     if "," in str(ovmf_code.resolve()):
         raise ValueError("OVMF code path cannot contain a comma")
     with tempfile.TemporaryDirectory(prefix="nasfloe-uefi-", dir="/tmp") as scratch:
@@ -81,7 +82,7 @@ def verify_disk_boot(qemu: str, ram: int, disk_image: Path, ovmf_code: Path,
                     if b"Failed to boot both default and fallback entries" in log:
                         break
                     if b"nasfloe login:" in log:
-                        passed = (b"nasfloe_boot=uefi-disk" in log and
+                        passed = (boot_marker in log and
                                   init_marker in log and
                                   all(marker in log for marker in expected) and
                                   not any(marker in log for marker in forbidden))

@@ -73,6 +73,29 @@ The serials and expected hashes describe a host-controlled QEMU topology.
 They do not authenticate physical devices. This test-only initramfs has
 no supported physical installation path.
 
+### Native SMB payload in the virtual USB installer
+
+Build both the stock installer media and the optional
+[native SMB UEFI image](native-smb.md#normal-disk-boot-through-uefi), then
+run the same guarded fixture with the optional image as the payload:
+
+```sh
+python3 tests/qemu_install.py --usb --ram 256 \
+  --native-smb-image /path/to/out/images/nasfloe-native-smb-x86_64-uefi.img \
+  --ovmf-code /path/to/OVMF_CODE.fd --ovmf-vars /path/to/OVMF_VARS.fd
+```
+
+The installer still boots the stock RAM-only test environment from a
+read-only virtual USB drive. It writes only to a same-size blank QEMU
+fixture after the console confirmation. Both GPT copies, partition UUIDs,
+and the SHA-256 of the EFI and ext4 partitions are checked against the
+supplied native image. Unplugging the USB and starting with fresh firmware
+variables must boot the installed system by the ext4 partition UUID through
+OVMF. The system must reach the stock serial login without remounting it
+writable or changing the installed image. This is not an installer for
+physical PCs, and does not configure persistent shares, provision accounts,
+or add OS updates.
+
 ### Larger 512-byte-sector target
 
 Add `--larger` to the fixture command to test a 128 MiB virtual target.
