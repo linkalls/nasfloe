@@ -143,11 +143,39 @@ def boot(qemu: str, ram: int, initrd: Path, disks: dict[str, Path], phase: str) 
         raise RuntimeError(f"mounted RAID or its backing disks are not marked protected: {logs}")
     if phase == "create":
         raid_sample(log, "degraded", 1, "idle")
+        check_watch(log)
     raid_sample(log, "restored", 0, "idle")
     for line in log.splitlines():
         if line.startswith("NASFLOE_MEM "):
             print(phase, line)
     return match[0]
+
+
+def check_watch(log: str) -> None:
+    def read(prefix):
+        return [json.loads(line.removeprefix(prefix)) for line in log.splitlines()
+                if line.startswith(prefix)]
+
+    observed = read("NASFLOE_RAID_WATCH ")
+    late = read("NASFLOE_RAID_LATE_WATCH ")
+    for events in (observed, late):
+        assert events and all(r["schema"] == 1 and r["read_only_api"] is True
+                              and r["mutations_authorized"] is False
+                              and r["name"] == "md127" and r["diskseq"] > 0 for r in events)
+        assert len({r["diskseq"] for r in events}) == 1
+    assert observed[0]["diskseq"] == late[0]["diskseq"]
+    kinds = [r["event"] for r in observed]
+    assert kinds[0] == "initial" and kinds[-1] == "observation_lost", observed
+    assert kinds.count("member_loss") == kinds.count("membership_restored") == 1, observed
+    assert kinds.index("member_loss") < kinds.index("rebuild_started") < kinds.index("membership_restored")
+    assert observed[kinds.index("member_loss")]["trigger"] == "kernel", observed
+    assert observed[kinds.index("member_loss")]["membership"]["missing_members"] == 1
+    assert observed[kinds.index("membership_restored")]["membership"] == {
+        "expected_members": 2, "missing_members": 0, "sync_action": "idle"}
+    assert observed[-1]["membership"] is None
+    assert [r["event"] for r in late] == ["initial_degraded", "watch_expired"], late
+    assert late[0]["membership"]["missing_members"] == 1
+    print("RAID1 WATCH PASS notified loss, rebuild, restoration, stop, initially-degraded expiry")
 
 
 def main() -> None:

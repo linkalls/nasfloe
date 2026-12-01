@@ -50,6 +50,15 @@ wait_clean() {
     sleep 1
   done
 }
+wait_watch() {
+  i=0
+  while ! grep -qF "\"event\":\"$1\"" /tmp/raid-watch; do
+    kill -0 "$watch_pid"
+    [ "$i" -lt 200 ]
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
 md=/dev/md127
 [ ! -e /sys/block/md127 ]
 mkdir -p /testmnt
@@ -96,6 +105,11 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
   dd if=/dev/urandom of=/testmnt/payload bs=65536 count=16
   hash=$(sha256sum /testmnt/payload | cut -d' ' -f1)
   sync
+  if [ "$phase" = create ]; then
+    nasfloectl raid-watch --json md127 45 >/tmp/raid-watch 2>/tmp/raid-watch-err &
+    watch_pid=$!
+    wait_watch initial
+  fi
   mdadm "$md" --fail "$a"
   mdadm "$md" --remove "$a"
   [ "$(cat /sys/block/md127/md/degraded)" = 1 ]
@@ -106,6 +120,12 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
   sync
   if [ "$phase" = cut ]; then
     echo 1024 > /sys/block/md127/md/sync_speed_max
+  fi
+  if [ "$phase" = create ]; then
+    wait_watch member_loss
+    nasfloectl raid-watch --json md127 1 >/tmp/raid-late-watch
+    sed 's/^/NASFLOE_RAID_LATE_WATCH /' /tmp/raid-late-watch
+    echo 4096 > /sys/block/md127/md/sync_speed_max
   fi
   mdadm "$md" --add "$c"
   if [ "$phase" = cut ]; then
@@ -128,6 +148,9 @@ if [ "$phase" = create ] || [ "$phase" = cut ]; then
     exit 1
   fi
   wait_clean
+  if [ "$phase" = create ]; then
+    wait_watch membership_restored
+  fi
   [ "$(cat /sys/block/md127/md/degraded)" = 0 ]
   [ "$(cat /sys/block/md127/md/sync_action)" = idle ]
   [ "$(sha256sum /testmnt/payload | cut -d' ' -f1)" = "$hash" ]
@@ -157,5 +180,13 @@ if [ "$phase" = recover ]; then
   echo NASFLOE_FS_READONLY_CHECK_OK
 fi
 mdadm --stop "$md"
+if [ "$phase" = create ]; then
+  if wait "$watch_pid"; then
+    echo 'RAID watch should fail after the array is stopped'
+    exit 1
+  fi
+  sed 's/^/NASFLOE_RAID_WATCH /' /tmp/raid-watch
+  cat /tmp/raid-watch-err
+fi
 awk '/^(MemTotal|MemAvailable|Cached|Slab|SReclaimable|KernelStack|PageTables):/ {print "NASFLOE_MEM", $1, $2, $3}' /proc/meminfo
 echo "NASFLOE_TEST_OK $phase $hash"

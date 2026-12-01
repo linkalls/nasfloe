@@ -87,7 +87,29 @@ observed level with no RAID1 detail. An array absent from this report may
 still have on-disk metadata: the command does not scan block devices or
 import arrays. Read failures, invalid counters and detected state changes exit
 nonzero. This is an observation, not a consistency check, health verdict or
-permission to operate on an array. No event service or user alert is installed.
+permission to operate on an array.
+
+For a foreground RAID1 watch on an already assembled array:
+
+```sh
+nasfloectl raid-watch --json md127 120
+```
+
+It emits JSON lines for observed member loss and rebuilding, and reports
+restoration only when the expected member count is unchanged, no member is
+missing, and the kernel reports idle. Starting on a degraded array emits
+`initial_degraded`, not a new failure. The command pins the array's kernel
+disk sequence for this watch, listens for sysfs change notifications,
+and performs a bounded one-second rescan when idle to detect disappearance.
+An invalidated observation emits `observation_lost` and exits nonzero;
+a normal time limit emits `watch_expired`. The watch takes 1–3600 seconds,
+does not run automatically, and opens no block device.
+
+Transient changes can be coalesced. This is not an audit log, a disk-health
+test, persistent history, or a notification service. The disposable QEMU
+fixture checks notification-driven member loss, replacement rebuild,
+restored membership and disappearance, with independent payload checks.
+See [the Linux MD interfaces](https://docs.kernel.org/admin-guide/md.html#md-devices-in-sysfs).
 
 The QEMU tests compare CLI output against the expected absent, degraded,
 rebuilding and restored states in the disposable RAID1 fixture.

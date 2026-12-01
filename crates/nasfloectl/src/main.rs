@@ -4,6 +4,7 @@ mod loader_esp;
 mod local;
 mod protection;
 mod raid;
+mod raid_watch;
 
 use std::fs;
 use std::io::{self, Write};
@@ -139,7 +140,14 @@ fn collect(kind: local::Report, out: &mut impl Write) -> io::Result<()> {
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let mut out = io::stdout().lock();
-    let result = if args == ["serve-local"] {
+    let watch_args = match args.as_slice() {
+        [cmd, flag, name, elapsed] if cmd == "raid-watch" && flag == "--json" =>
+            Some((name.to_str().unwrap_or_else(|| usage()), elapsed.to_str().unwrap_or_else(|| usage()))),
+        _ => None,
+    };
+    let result = if let Some((name, elapsed)) = watch_args {
+        raid_watch::run(Path::new("/sys/block"), name, elapsed, &mut out)
+    } else if args == ["serve-local"] {
         local::serve(collect)
     } else if args == ["protection", "--console"] {
         protection::console(&mut out)
@@ -175,7 +183,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 
