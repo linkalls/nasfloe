@@ -15,3 +15,16 @@ install -D -m 0644 "$board/smb.conf" "$target/etc/samba/smb.conf"
 install -d -m 0755 "$target/srv/native-smb"
 printf '%s\n' 'Nasfloe native SMB fixture' > "$target/srv/native-smb/marker.txt"
 chmod 0644 "$target/srv/native-smb/marker.txt"
+
+# The stock Buildroot inittab makes / writable unconditionally. Keep that
+# behavior for the legacy RAM root only; never remount a disk root writable.
+stock='::sysinit:/bin/mount -o remount,rw /'
+if grep -Fqx "$stock" "$target/etc/inittab"; then
+    sed -i 's@^::sysinit:/bin/mount -o remount,rw /$@::sysinit:/usr/sbin/nasfloe-init-root@' "$target/etc/inittab"
+fi
+grep -Fqx '::sysinit:/usr/sbin/nasfloe-init-root' "$target/etc/inittab"
+install -D -m 0755 "$board/init-root" "$target/usr/sbin/nasfloe-init-root"
+# The image has no provisioned persistent seed location; do not treat a
+# boot-local seed as persistent or credit it on this development profile.
+install -d -m 0755 "$target/etc/default"
+printf '%s\n' 'SEEDRNG_ARGS="--seed-dir=/run/seedrng --skip-credit"' > "$target/etc/default/seedrng"

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Check normal, locked, readonly UEFI boots in isolated guests."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import selectors
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+def digest(path):
+    with path.open("rb") as blob:
+        return hashlib.file_digest(blob, "sha256").hexdigest()
+
+
+def boot(qemu, image, code, variables, memory, bus, observer):
+    with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
+        disk = Path(temp) / "image.img"
+        var = Path(temp) / "vars.fd"
+        shutil.copyfile(image, disk)
+        shutil.copyfile(variables, var)
+        before = digest(disk)
+        args = [
+            qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
+            "-nodefaults", "-display", "none", "-serial", "stdio",
+            "-monitor", "none", "-nic", "none", "-no-reboot",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={var}",
+            "-drive", f"if=none,id=system,format=raw,file={disk}",
+            "-device", "virtio-rng-pci",
+        ]
+        if bus == "sata":
+            args += ["-device", "ich9-ahci,id=sata", "-device",
+                     "ide-hd,drive=system,bus=sata.0,bootindex=1"]
+        else:
+            args += ["-device", "virtio-blk-pci,drive=system,bootindex=1"]
+        log = bytearray()
+        state = 0
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as proc:
+            try:
+                with selectors.DefaultSelector() as sel:
+                    sel.register(proc.stdout, selectors.EVENT_READ)
+                    until = time.monotonic() + 75
+                    while time.monotonic() < until:
+                        if not sel.select(timeout=1):
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        log.extend(chunk)
+                        if len(log) > 4 * 1024 * 1024 or b"Failed to boot both default and fallback entries" in log:
+                            break
+                        if state == 0 and b"nasfloe login:" in log:
+                            proc.stdin.write(b"root\r")
+                            proc.stdin.flush()
+                            state = 1
+                        if state == 1 and b"Password:" in log:
+                            proc.stdin.write(b"nasfloe-invalid-fixture-password\r")
+                            proc.stdin.flush()
+                            state = 2
+                        if state == 2 and log.count(b"nasfloe login:") >= 2:
+                            state = 3
+                            break
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+        print(log.decode("utf-8", errors="replace"))
+        expected = [b"nasfloe_boot=native-disk", b"root=PARTUUID=",
+                    b"rootflags=noload", b"Mounted root (ext4 filesystem) readonly",
+                    b"Run /sbin/init as init process"]
+        if observer:
+            expected += [b"NASFLOE_STOCK_OK", b"MemAvailable:"]
+        forbidden = [b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
+                     b"Kernel panic", b"can't mount"]
+        if not observer:
+            forbidden.append(b"NASFLOE_STOCK_OK")
+        denied = b"login: bad salt" in log or b"Login incorrect" in log
+        if state != 3 or not denied or not all(item in log for item in expected) or any(
+            item in log for item in forbidden
+        ):
+            raise SystemExit("Normal readonly boot check failed")
+        if before != digest(disk) or before != digest(image):
+            raise SystemExit("Boot changed a system image")
+        print(f"UEFI_STOCK_OK {bus} {memory}MiB observer={observer} sha256={before}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--ovmf-code", required=True, type=Path)
+    parser.add_argument("--ovmf-vars", required=True, type=Path)
+    parser.add_argument("--ram", type=int, choices=(128, 256, 512), default=256)
+    parser.add_argument("--bus", choices=("sata", "virtio"), default="sata")
+    parser.add_argument("--observer", action="store_true")
+    cfg = parser.parse_args()
+    boot(os.environ.get("QEMU", "qemu-system-x86_64"), cfg.image.resolve(),
+         cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), cfg.ram, cfg.bus, cfg.observer)
+
+
+if __name__ == "__main__":
+    main()

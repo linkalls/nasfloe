@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+type=$(awk '$2 == "/" {t=$3} END {print t}' /proc/mounts)
+case "$type" in
+    rootfs|ramfs|tmpfs) exec mount -o remount,rw / ;;
+    ext4)
+        awk '$2 == "/" && $3 == "ext4" && $4 ~ /^ro(,|$)/ {ok=1} END {exit !ok}' /proc/mounts ||
+            exec mount -o remount,ro /
+        ;;
+    *) printf 'Nasfloe: not remounting unexpected root filesystem (%s)\n' "$type" >&2 ;;
+esac

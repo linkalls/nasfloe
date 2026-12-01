@@ -158,8 +158,37 @@ account, and unchanged payload SHA-256. The server had about 79 MiB of
 `MemAvailable` during both persistence boots. Unlike the initramfs path,
 the disk-backed path doesn't unpack the full userland into RAM at boot.
 This is a QEMU regression using direct kernel boot and test-only init;
-it does not integrate the native ext4 image into the UEFI installer or
-signed A/B updates and is not a minimum-memory claim for real hardware.
+it is not a minimum-memory claim for real hardware.
+
+### Normal disk boot through UEFI
+
+After building the optional profile, build a **development disk image**
+and validate it with QEMU and OVMF (not Secure Boot):
+
+```sh
+./scripts/build-native-smb-uefi.sh "$work/out"
+./tests/native-smb-stock-uefi.sh "$work/out" /path/to/OVMF_CODE_4M.fd /path/to/OVMF_VARS_4M.fd
+```
+
+The builder creates a regular file in the Buildroot output directory. It
+includes a FAT32 EFI partition and the readonly ext4 system, with independent
+GPT IDs for each build; the raw disk image is not byte-reproducible. GRUB
+selects the system by partition UUID and disables ext4 journal replay.
+BusyBox starts its normal init and keeps runtime state in RAM. The SMB service
+is not started, and root remains locked. This is not a USB installer and
+does not support persistent account setup, OS updates, or Secure Boot.
+
+The test boots the unmodified image on QEMU SATA and a separate throwaway
+copy on QEMU VirtIO with a late observer (no alternate PID 1). Both have
+no network adapter, reject a console root login, and keep the disk hash
+unchanged. The observer checks that the root rejects writes, `/run` and
+`/tmp` are writable tmpfs, and Samba processes and listeners are absent.
+
+At 256 MiB, both boots passed (observer: 215,652 KiB of `MemAvailable`
+in one sample). The same firmware path at 128 MiB failed in the EFI
+stub before Linux booted, even though the direct-kernel SMB regression
+above runs at 128 MiB. This is a property of the tested QEMU/OVMF and
+kernel setup, not a real-hardware memory guarantee.
 
 ## Inspect an explicitly mounted data volume
 
