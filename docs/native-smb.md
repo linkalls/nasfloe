@@ -1,0 +1,91 @@
+# Native SMB development profile
+
+`native-smb_defconfig` builds the Nasfloe x86-64 QEMU image with Buildroot's
+Bootlin glibc toolchain and Samba 4.22.11. The stock image uses musl.
+The additional profile has one read-only share, `fixture`, containing a marker
+under `/srv/native-smb`. It accepts the explicitly enrolled `nasfsmb` account
+over SMB3 with encryption and signing required. The packaged configuration
+binds to IPv4 loopback on port 445. The post-build hook removes the upstream
+SysV script that would start smbd and nmbd at boot.
+
+## Build and check the sources
+
+Run from the Nasfloe repository root on a Linux x86-64 Buildroot host.
+Use a separate output directory. Place the release tarball named by
+`scripts/versions.env` in `.cache/`.
+
+```sh
+. scripts/versions.env
+archive="$PWD/.cache/buildroot-$BUILDROOT_VERSION.tar.xz"
+work="$PWD/.cache/native-smb"
+mkdir -p "$work"
+printf '%s  %s\n' "$BUILDROOT_SHA256" "$archive" | sha256sum -c - &&
+    tar -xf "$archive" -C "$work"
+src="$work/buildroot-$BUILDROOT_VERSION"
+make -C "$src" O="$work/out" BR2_EXTERNAL="$PWD/buildroot-external" native-smb_defconfig
+make -C "$work/out" BR2_DL_DIR="$work/dl" source
+python3 tests/native-smb-sources.py "$archive" "$work/dl"
+make -C "$work/out" BR2_DL_DIR="$work/dl"
+```
+
+The Python 3.11+ checker can run offline against a read-only cache. It verifies
+the release, unpacks it into a temporary directory, resolves the profile with
+Buildroot's `show-info`, and checks each unique remote input against the release
+hash files. It reports missing or mismatched archives and exits nonzero on
+either condition. The local `nasfloectl` source comes from this checkout.
+The glibc Rust standard library and the glibc cross-toolchain are separate
+downloads from their stock musl equivalents.
+
+## Enroll and serve inside a disposable guest
+
+For a manual test, boot the native kernel and initramfs with serial access,
+no disks, and no NIC. The development shell requires explicit `rdinit` because
+the normal image locks the root account.
+
+```sh
+qemu-system-x86_64 -machine q35,accel=tcg -m 512 -nodefaults \
+    -display none -serial stdio -monitor none -nic none -no-reboot \
+    -kernel "$work/out/images/bzImage" -initrd "$work/out/images/rootfs.cpio.gz" \
+    -append 'console=ttyS0 rdinit=/bin/sh'
+```
+
+In that guest shell, initialize the volatile filesystems and loopback, enroll
+the reader at the password prompts, and explicitly start the foreground
+service in the background for the client test.
+
+```sh
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs tmpfs /run
+ip addr replace 127.0.0.1/8 dev lo
+ip link set lo up
+native-smb enroll
+native-smb serve &
+smbclient //127.0.0.1/fixture -U nasfsmb --client-protection=encrypt \
+    -c 'get marker.txt /tmp/marker.txt'
+cat /tmp/marker.txt
+poweroff -f
+```
+
+Enrollment lives in `/run/native-smb` for the current boot. It leaves the
+daemon stopped. The Unix identity has a locked password and a disabled login
+shell. This profile exercises a packaged test share. Persistent accounts,
+managed data-volume shares and LAN interface selection require further
+integration.
+
+## Test two guests
+
+```sh
+python3 tests/native-smb-qemu.py "$work/out/images"
+```
+
+Set `QEMU` to an x86-64 QEMU executable if needed. The test boots two copies
+of the profile with distinct serial logs in `$work/out/test-logs`. An
+inherited Unix socketpair connects their virtio NICs. The server checks
+boot and enrollment for unexpected daemons, then checks authenticated reads
+and the actual listener address using the shipped loopback configuration.
+For the remote phase the guest changes its own temporary interface binding
+to 192.0.2.1. The client checks a marker read, a denied write, anonymous
+access denial, and rejection of SMB2. The credential is generated for that
+run and both guests and their credential overlay are disposable.

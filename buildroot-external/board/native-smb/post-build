@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+target=${1:?Buildroot target directory required}
+board=$(dirname "$0")
+# Only finalize a native Samba SysV target. Remove the package's boot hook
+# before installing the configuration that would otherwise activate it.
+test -x "$target/usr/sbin/smbd"
+test -x "$target/usr/bin/smbpasswd"
+test -d "$target/etc/init.d"
+rm -f -- "$target/etc/init.d/S91smb"
+install -D -m 0755 "$board/native-smb" "$target/usr/sbin/native-smb"
+install -D -m 0644 "$board/smb.conf" "$target/etc/samba/smb.conf"
+install -d -m 0755 "$target/srv/native-smb"
+printf '%s\n' 'Nasfloe native SMB fixture' > "$target/srv/native-smb/marker.txt"
+chmod 0644 "$target/srv/native-smb/marker.txt"

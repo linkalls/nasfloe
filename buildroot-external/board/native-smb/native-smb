@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+umask 077
+[ "$#" -eq 1 ] || { echo "usage: native-smb {enroll|serve}" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "requires guest root" >&2; exit 1; }
+case "$1" in
+    enroll)
+        mkdir -p /run/native-smb/private /run/native-smb/state /run/native-smb/locks /var/log/samba
+        if [ -t 0 ]; then
+            exec smbpasswd -a nasfsmb
+        fi
+        # Non-interactive mode reads the password and confirmation from stdin.
+        exec smbpasswd -s -a nasfsmb
+        ;;
+    serve)
+        if [ ! -s /run/native-smb/private/passdb.tdb ] ||
+                ! pdbedit -L -u nasfsmb 2>/dev/null | grep -q '^nasfsmb:'; then
+            echo "enroll nasfsmb in this guest boot before serving" >&2
+            exit 1
+        fi
+        # Give smbd its own process group because shutdown signals its workers.
+        exec smbd --foreground
+        ;;
+    *) echo "usage: native-smb {enroll|serve}" >&2; exit 2 ;;
+esac
