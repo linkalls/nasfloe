@@ -81,7 +81,9 @@ python3 tests/native-smb-qemu.py "$work/out/images"
 ```
 
 Set `QEMU` to an x86-64 QEMU executable if needed. The test boots two copies
-of the profile with distinct serial logs in `$work/out/test-logs`. An
+of the profile with distinct serial logs in
+`$work/out/test-logs/native-smb-512MiB`. Optional `--ram 128` and `--ram 256`
+change the allocation per guest and write to separate log directories. An
 inherited Unix socketpair connects their virtio NICs. The server checks
 boot and enrollment for unexpected daemons, then checks authenticated reads
 and the actual listener address using the shipped loopback configuration.
@@ -98,6 +100,7 @@ python3 tests/native-smb-persistence.py "$work/out/images"
 
 This regression also needs host `mkfs.ext4`. It creates a temporary regular
 file and formats it as ext4; it does not accept a host device as an input.
+The same `--ram` option controls the allocation per server and client guest.
 Two distinct server processes boot from the same clean kernel/initramfs and
 attach that same virtual data disk. The first server enrolls two Samba
 accounts and allows the writer to upload a generated 64 KiB file. The second
@@ -111,6 +114,26 @@ The persistence configuration is injected only into this regression. It
 proves the native Samba backend can retain the test accounts and real files
 on an ext4 data volume. It does not turn on persistent enrollment, filesystem
 ACL editing, managed shares, or LAN listeners in the shipped profile.
+
+### Native profile RAM check
+
+The x86-64 QEMU q35/TCG test uses two vCPUs per guest and a private
+two-guest link. For the tested kernel 6.12.117 and Samba 4.22.11 build
+(21,673,011-byte compressed initramfs), the following is reproducible:
+
+| RAM per guest | Authenticated loopback and isolated client | Ext4 permissions and two cold boots |
+| --- | --- | --- |
+| 512 MiB | Pass | Pass |
+| 256 MiB | Pass | Pass |
+| 128 MiB | Initramfs fails to unpack | Initramfs fails to unpack |
+
+At 128 MiB the serial log reports `Initramfs unpacking failed: write error`
+and init cannot load `libtirpc.so.3`. The 128 MiB test therefore fails
+before Samba starts; it is not evidence of Samba's steady-state RAM usage.
+At 256 MiB, the server reported 145,056 and 149,544 KiB of `MemAvailable`
+during the two persistence boots in one run. These are Linux samples, not
+RSS or peak consumption. This result describes the optional native profile,
+not the minimal core, and is not a minimum-RAM guarantee on real hardware.
 
 ## Inspect an explicitly mounted data volume
 

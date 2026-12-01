@@ -14,12 +14,12 @@ import tempfile
 from qemu_raid1 import ROOT, newc_entry
 
 
-def run_pair(qemu, kernel, initrd, disk, logs, phase, expected_hash):
+def run_pair(qemu, kernel, initrd, disk, logs, phase, expected_hash, ram):
     def command(role, fd, mac):
-        cmd = [qemu, "-machine", "q35,accel=tcg", "-m", "512", "-smp", "2",
+        cmd = [qemu, "-machine", "q35,accel=tcg", "-m", str(ram), "-smp", "2",
                "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
                "-no-reboot", "-device", "virtio-rng-pci", "-kernel", str(kernel),
-               "-initrd", str(initrd), "-append", f"console=ttyS0 nasfsmb_test={role}-{phase}",
+               "-initrd", str(initrd), "-append", f"console=ttyS0 panic=1 nasfsmb_test={role}-{phase}",
                "-netdev", f"stream,id=fixture,addr.type=fd,addr.str={fd}",
                "-device", f"virtio-net-pci,netdev=fixture,mac=52:54:00:ab:00:{mac}"]
         if role == "server":
@@ -56,6 +56,8 @@ def run_pair(qemu, kernel, initrd, disk, logs, phase, expected_hash):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path)
+    parser.add_argument("--ram", type=int, choices=(128, 256, 512), default=512,
+                        help="RAM per guest in MiB")
     args = parser.parse_args()
     images = args.images.resolve()
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -72,8 +74,8 @@ def main():
     expected_hash = hashlib.sha256(payload).hexdigest()
     files.append(("nasfsmb-data", payload, 0o100600, 4))
     overlay = b"".join(newc_entry(*row) for row in files) + newc_entry("TRAILER!!!", b"", 0, 5)
-    logs = images.parent / "test-logs"
-    logs.mkdir(exist_ok=True)
+    logs = images.parent / "test-logs" / f"native-smb-{args.ram}MiB"
+    logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nasfsmb-persist-", dir=images.parent) as path:
         initrd, disk = Path(path) / "initrd.gz", Path(path) / "data.ext4"
         with initrd.open("xb") as out, rootfs.open("rb") as base:
@@ -83,8 +85,9 @@ def main():
             out.truncate(96 * 1024 * 1024)
         subprocess.run([mkfs, "-Fq", "-L", "NASFSMBTEST", str(disk)], check=True)
         for phase in ("seed", "verify"):
-            run_pair(qemu, kernel, initrd, disk, logs, phase, expected_hash)
-    print(f"Native SMB3 disk and credentials persisted through two isolated cold boots: {expected_hash}")
+            run_pair(qemu, kernel, initrd, disk, logs, phase, expected_hash, args.ram)
+    print(f"Native SMB3 persistence passed through two isolated cold boots, "
+          f"{args.ram} MiB per guest: {expected_hash}")
 
 
 if __name__ == "__main__":

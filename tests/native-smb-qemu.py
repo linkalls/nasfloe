@@ -16,6 +16,8 @@ from qemu_raid1 import ROOT, newc_entry
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path, help="native profile Buildroot images directory")
+    parser.add_argument("--ram", type=int, choices=(128, 256, 512), default=512,
+                        help="RAM per guest in MiB")
     args = parser.parse_args()
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     kernel = args.images / "bzImage"
@@ -27,8 +29,8 @@ def main():
     overlay = (newc_entry("etc/init.d/S99native-smb-test", hook, 0o100755, 1)
                + newc_entry("native-smb.auth", auth, 0o100600, 2)
                + newc_entry("TRAILER!!!", b"", 0, 3))
-    logs = args.images.parent / "test-logs"
-    logs.mkdir(exist_ok=True)
+    logs = args.images.parent / "test-logs" / f"native-smb-{args.ram}MiB"
+    logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="native-smb-", dir=args.images.parent) as tmp:
         initrd = Path(tmp) / "initrd.gz"
         with initrd.open("xb") as out, rootfs.open("rb") as base:
@@ -36,10 +38,10 @@ def main():
             out.write(gzip.compress(overlay, mtime=0))
 
         def command(role, fd, mac):
-            return [qemu, "-machine", "q35,accel=tcg", "-m", "512", "-smp", "2",
+            return [qemu, "-machine", "q35,accel=tcg", "-m", str(args.ram), "-smp", "2",
                     "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
                     "-no-reboot", "-device", "virtio-rng-pci", "-kernel", str(kernel), "-initrd", str(initrd), "-append",
-                    f"console=ttyS0 native_smb_role={role}", "-netdev",
+                    f"console=ttyS0 panic=1 native_smb_role={role}", "-netdev",
                     f"stream,id=fixture,addr.type=fd,addr.str={fd}", "-device",
                     f"virtio-net-pci,netdev=fixture,mac=52:54:00:aa:00:{mac}"]
 
@@ -62,7 +64,7 @@ def main():
             serial = path.read_text(errors="replace").splitlines()
             if serial.count(marker) != 1 or any("NATIVE_SMB_FAILED" in line for line in serial):
                 raise SystemExit(f"guest checks failed; inspect {path}")
-    print("Native SMB loopback and isolated client checks passed")
+    print(f"Native SMB loopback and isolated client checks passed, {args.ram} MiB per guest")
 
 
 if __name__ == "__main__":
