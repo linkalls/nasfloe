@@ -156,6 +156,9 @@ def install_verify_fixtures(root, stage, fs, debugfs):
                           ("padded", manifest.replace(b"release=2", b"release=02")),
                           ("nul-digest", manifest.replace(digest, b"\0" + digest[1:]))):
         files[name], files[name + ".sig"] = content, signer.sign(content)
+    from native_smb_ab_guest import env_block
+
+    files["committed-env"] = env_block(EXPECTED_NATIVE_UPDATE)
     files["next-manifest"] = files["changed-manifest"]
     files["next-signature"] = signer.sign(files["next-manifest"])
     directory = "/opt/nasfloe-verify-test"

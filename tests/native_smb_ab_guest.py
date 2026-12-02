@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 
+from fixture_gpt import inspect_native_ab
 from native_smb_ab_ready import PROMOTED, READONLY, SLOT_B, STOCK, check_health, promoted_entry
 from native_smb_ab_trial import LOGIN, PANIC, PRIOR, TRIAL, digest
 
@@ -89,7 +90,7 @@ def watchdog_reboot(command, work, sequence):
 
 def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                    arm, verify_consumed, good_boot, b, b_uuid, ro_root, same_state,
-                   state_uuid, release):
+                   state_uuid, release, *, verify_counter=False):
     start, length = parts[2][:2]
     state = work / "guest-state.ext4"
     debugfs = build / "host/sbin/debugfs"
@@ -177,7 +178,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN), TEMP_SYNCED, once=(TRIAL, TEMP_SYNCED))
     snapshot_state(expected)
     cut_disk = digest(disk)
-    good_boot("guest-cut-before-rename")
+    good_boot("guest-cut-before-rename", floor=1 if verify_counter else None)
     if digest(disk) != cut_disk:
         raise RuntimeError("rollback boot changed the interrupted disk")
     # Inspect the exact state A saw (ro,noload), then allow ext4 recovery
@@ -245,3 +246,16 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
             raise RuntimeError("post-sync cold boot changed the interrupted disk")
     print("NASFLOE_NATIVE_GUEST_ACK_POST_SYNC_CUT_OK selected=B cold_boots=2 state_only=true",
           flush=True)
+
+    if verify_counter:
+        # Select A with the already-taken test boot route; do not alter
+        # either slot or any byte of the now-committed state partition.
+        # The policy-counter assertion in good_boot independently verifies
+        # A still identifies as release 1.
+        prior_id, prior_parts = inspect_native_ab(disk)
+        install_config(0, init="")
+        selected_id, selected_parts = inspect_native_ab(disk)
+        if selected_id != prior_id or selected_parts[1:] != prior_parts[1:]:
+            raise RuntimeError("fixture boot selection changed data outside the ESP")
+        good_boot("guest-committed-floor-on-A", floor=2)
+        print("NASFLOE_NATIVE_GUEST_TEST_FLOOR_OK before_commit=1 after_commit=2", flush=True)

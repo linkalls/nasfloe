@@ -51,5 +51,25 @@ mkfifo /run/nasfloe-verify-fifo
 reject 'expected regular file' key 1 manifest signature /run/nasfloe-verify-symlink
 reject 'expected regular file' key 1 manifest signature /run/nasfloe-verify-fifo
 rm /run/nasfloe-verify-symlink /run/nasfloe-verify-fifo
+# Test-only floor probe: take only the exact committed fixture record,
+# not its synced temporary predecessor. The guest observer has already
+# checked that this is the verified read-only sibling state mount.
+record=/run/nasfloe-state/boot-good.env
+floor=1
+if [ -e "$record" ] || [ -L "$record" ]; then
+    [ -f "$record" ] && [ ! -L "$record" ] && cmp -s committed-env "$record"
+    floor=2
+fi
+# The verifier's explicit-key mode is fed the effective counter by this
+# lab probe. No production verifier reads the fixture state record.
+effective=$expected
+[ "$floor" -le "$effective" ] || effective=$floor
+if [ "$effective" = 2 ]; then
+    reject 'release must increase' key "$effective" manifest signature payload
+else
+    [ "$("$verify" key "$effective" manifest signature payload)" = "$good" ]
+fi
+[ "$("$verify" key "$effective" next-manifest next-signature payload)" = "$next" ]
+printf 'NASFLOE_NATIVE_TEST_FLOOR=%s effective=%s\n' "$floor" "$effective"
 printf 'NASFLOE_NATIVE_POLICY_COUNTER=%s\n' "$expected"
 echo NASFLOE_NATIVE_CANDIDATE_VERIFY_OK

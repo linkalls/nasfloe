@@ -110,9 +110,14 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
 
     a_counter = (b"NASFLOE_NATIVE_POLICY_COUNTER=1",) if verify_counter else ()
 
-    def good_boot(label):
+    def good_boot(label, floor=None):
+        markers = a_counter
+        if floor is not None:
+            if not verify_counter or floor not in (1, 2):
+                raise ValueError("invalid fixture floor assertion")
+            markers = (f"NASFLOE_NATIVE_TEST_FLOOR={floor} effective={floor}".encode(),) + markers
         before = digest(disk)
-        boot(command, (PRIOR, a, ro_root, same_state) + a_counter + (LOGIN,),
+        boot(command, (PRIOR, a, ro_root, same_state) + markers + (LOGIN,),
              (TRIAL, b, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2"), LOGIN)
         if digest(disk) != before:
             raise RuntimeError(f"{label} changed the disk")
@@ -218,6 +223,6 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         from native_smb_ab_guest import exercise_guest
         exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                        arm, verify_consumed, good_boot, b, b_uuid, ro_root,
-                       same_state, state_uuid, ready_release)
+                       same_state, state_uuid, ready_release, verify_counter=verify_counter)
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")

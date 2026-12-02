@@ -480,3 +480,19 @@ in A, rejects it in B, and accepts signed release 3 in both. After B's
 failed trial returns to A, A again accepts release 2. This is evidence
 that the running image supplies the counter, not a device-wide rollback
 guarantee. None of these verifier checks apply an update.
+
+The combined `--candidate-verify --signed-stage --trial --ready --guest-ready`
+test also probes a separate, shared release floor on the disposable disk.
+Before the health record is committed, the temporary file is ignored and
+release 1 in A still accepts candidate 2. After the rename and second sync,
+the test explicitly selects A again without changing the state partition.
+A can still boot for recovery, but the test probe now rejects the same
+signed candidate 2 and accepts candidate 3. The effective counter is the
+higher of the running slot counter and the committed floor.
+
+This is a fixture invariant, not an update feature. The test probe
+recognizes only the exact lab acknowledgement record and passes a counter
+to the explicit-key verifier. A mutable ext4 file does not resist an
+attacker restoring or deleting the state partition. The shipping verifier
+does not read the lab record, and no persistent production floor or
+update installer is enabled.
