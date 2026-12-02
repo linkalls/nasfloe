@@ -83,8 +83,13 @@ rm /run/nasfloe-verify-symlink /run/nasfloe-verify-fifo
 record=/run/nasfloe-state/boot-good.env
 floor=1
 if [ -e "$record" ] || [ -L "$record" ]; then
-    [ -f "$record" ] && [ ! -L "$record" ] && cmp -s committed-env "$record"
-    floor=2
+    [ -f "$record" ] && [ ! -L "$record" ]
+    if cmp -s committed-env "$record"; then
+        floor=2
+    else
+        # Only the exact known old attempt may be ignored in this lab.
+        cmp -s previous-env "$record"
+    fi
 fi
 # The verifier's explicit-key mode is fed the effective counter by this
 # lab probe. No production verifier reads the fixture state record.

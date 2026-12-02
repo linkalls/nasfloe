@@ -34,7 +34,7 @@ def sha256_ranges(path, start, length):
     return path.stat().st_size, digest.hexdigest()
 
 
-def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None, *, verify_policy=None):
+def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None, *, verify_policy=None, confirmation=None):
     # Host test only: its only writable disk is a regular file constructed in
     # our private temp directory. Never take a target path from guest input.
     sys.path.insert(0, str(root / "tools"))
@@ -59,7 +59,7 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=Non
         raise RuntimeError("candidate marker was not installed")
     if guest_uuid is not None:
         from native_smb_ab_guest import install_guest
-        install_guest(root, stage, candidate, debugfs, EXPECTED_NATIVE_UPDATE, guest_uuid)
+        install_guest(root, stage, candidate, debugfs, confirmation, guest_uuid)
     if verify_policy is not None:
         policy_path = "/etc/nasfloe-update-policy"
         policy_b = stage / "verify-policy-b"
@@ -133,7 +133,7 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=Non
     return target
 
 
-def install_verify_fixtures(root, stage, fs, debugfs):
+def install_verify_fixtures(root, stage, fs, debugfs, confirmation):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -156,9 +156,11 @@ def install_verify_fixtures(root, stage, fs, debugfs):
                           ("padded", manifest.replace(b"release=2", b"release=02")),
                           ("nul-digest", manifest.replace(digest, b"\0" + digest[1:]))):
         files[name], files[name + ".sig"] = content, signer.sign(content)
-    from native_smb_ab_guest import env_block
+    from native_smb_ab_guest import env_block, previous_confirmation
 
-    files["committed-env"] = env_block(EXPECTED_NATIVE_UPDATE)
+    files["committed-env"] = env_block(confirmation)
+    if "--" in confirmation:
+        files["previous-env"] = env_block(previous_confirmation(confirmation))
     files["next-manifest"] = files["changed-manifest"]
     files["next-signature"] = signer.sign(files["next-manifest"])
     # A valid, signed 80 MiB + 1 byte candidate exceeds the 80 MiB slot.
@@ -265,6 +267,8 @@ def main():
         parser.error("--ready requires --trial")
     if cfg.trial and not cfg.signed_stage:
         parser.error("--trial requires --signed-stage")
+    attempt = uuid.uuid4().hex if cfg.guest_ready else None
+    confirmation = f"{EXPECTED_NATIVE_UPDATE}--{attempt}" if attempt else EXPECTED_NATIVE_UPDATE
     root = Path(__file__).resolve().parent.parent
     build = cfg.build.resolve()
     with tempfile.TemporaryDirectory(prefix="nasfloe-ab-native-") as temp:
@@ -285,7 +289,7 @@ def main():
             stats = subprocess.check_output([debugfs, "-R", f"stat {target}", fs], text=True)
             if "Mode:  0755" not in stats:
                 raise RuntimeError("test observer installation failed")
-        verify_policy = install_verify_fixtures(root, stage, fs, debugfs) if cfg.candidate_verify else None
+        verify_policy = install_verify_fixtures(root, stage, fs, debugfs, confirmation) if cfg.candidate_verify else None
         image = Path(subprocess.check_output(
             [root / "scripts/build-native-smb-ab.sh", stage], text=True, timeout=60
         ).strip())
@@ -305,7 +309,7 @@ def main():
             state_uuid = str(uuid.UUID(bytes=source.read(16)))
         if cfg.signed_stage:
             staged = exercise_signed_stage(root, stage, image, expected, debugfs,
-                                           state_uuid if cfg.guest_ready else None, verify_policy=verify_policy)
+                                           state_uuid if cfg.guest_ready else None, verify_policy=verify_policy, confirmation=confirmation)
             # First boot is stock A without any bootloader change. Then use a
             # separate copy with A's primary superblock blanked to exercise
             # the already-tested loader fallback, not an updater promotion.
@@ -421,7 +425,8 @@ def main():
             from native_smb_ab_trial import exercise_trial
             exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars,
                            state_uuid, EXPECTED_NATIVE_UPDATE if cfg.ready else None,
-                           guest_ready=cfg.guest_ready, verify_counter=cfg.candidate_verify)
+                           guest_ready=cfg.guest_ready, verify_counter=cfg.candidate_verify,
+                           confirmation=confirmation)
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 

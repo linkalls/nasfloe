@@ -54,7 +54,7 @@ def boot(command, required, forbidden, final, once=()):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None):
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
@@ -223,6 +223,6 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         from native_smb_ab_guest import exercise_guest
         exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                        arm, verify_consumed, good_boot, b, b_uuid, ro_root,
-                       same_state, state_uuid, ready_release, verify_counter=verify_counter)
+                       same_state, state_uuid, ready_release, confirmation, verify_counter=verify_counter)
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")

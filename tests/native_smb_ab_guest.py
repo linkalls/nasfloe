@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 
@@ -22,12 +23,19 @@ def env_block(release):
     return prefix + b"#" * (1024 - len(prefix))
 
 
-def install_guest(root, stage, candidate, debugfs, release, state_uuid):
+def previous_confirmation(confirmation):
+    release, _, attempt = confirmation.rpartition("--")
+    if not re.fullmatch(r"[0-9a-f]{32}", attempt):
+        raise ValueError("expected a test attempt identifier")
+    return release + "--" + (("1" if attempt == "0" * 32 else "0") * 32)
+
+
+def install_guest(root, stage, candidate, debugfs, confirmation, state_uuid):
     code = root / "tests/native-smb-guest-ack.sh"
     expected = stage / "guest-expected-uuid"
     expected.write_text(state_uuid + "\n")
     good = stage / "guest-expected-env"
-    good.write_bytes(env_block(release))
+    good.write_bytes(env_block(confirmation))
     entry = "/etc/init.d/S99zzguestack"
     for source, target in (
         (code, entry),
@@ -90,14 +98,16 @@ def watchdog_reboot(command, work, sequence):
 
 def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                    arm, verify_consumed, good_boot, b, b_uuid, ro_root, same_state,
-                   state_uuid, release, *, verify_counter=False):
+                   state_uuid, release, confirmation, *, verify_counter=False):
     start, length = parts[2][:2]
     state = work / "guest-state.ext4"
     debugfs = build / "host/sbin/debugfs"
     e2fsck = debugfs.with_name("e2fsck")
     # Use the partition on this VM disk. Do not read an environment block on
     # another disk, source script text, or treat a missing block as healthy.
-    loader = promoted_entry(b_uuid, state_uuid, release)
+    if not re.fullmatch(re.escape(release) + r"--[0-9a-f]{32}", confirmation or ""):
+        raise ValueError("expected a fresh fixture confirmation token")
+    loader = promoted_entry(b_uuid, state_uuid, confirmation)
     loader = loader.replace('${env_file}', '($bootdisk,gpt3)/boot-good.env')
     tool(build / "host/bin/grub-editenv", work / "grubenv", "unset", "nasfloe_good")
     expected_release = int(release.rsplit("-", 1)[1])
@@ -158,6 +168,26 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
 
+    # A stale acknowledgement for the same version from an earlier
+    # attempt must not promote B after a new one-shot trial fails.
+    stale = work / "previous-attempt"
+    stale.write_bytes(env_block(previous_confirmation(confirmation)))
+    tool(debugfs, "-w", "-R", f"write {stale} /boot-good.env", state)
+    tool(e2fsck, "-fn", state)
+    if read_file("boot-good.env") != stale.read_bytes():
+        raise RuntimeError("previous attempt record did not round-trip")
+    pristine = before
+    before = state.read_bytes()
+    install_config(0, promotion=loader)  # deliberately fail init before confirmation
+    restore_state_fixture()
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, PANIC), (ACK, PROMOTED, PRIOR, LOGIN), PANIC)
+    verify_consumed(expected)
+    good_boot("guest-stale-same-release", floor=1)
+    print("NASFLOE_NATIVE_GUEST_ACK_STALE_ATTEMPT_OK rollback=A state_unchanged=true",
+          flush=True)
+    before = pristine
+
     # A valid signed candidate and known settings are not sufficient if
     # the pending release differs from the verified running-image policy.
     install_config(0, init=f"nasfloe_guest_ack=1 nasfloe_guest_ack_expected={expected_release + 1}",
@@ -201,7 +231,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     # only on the extracted regular-file copy, never on the boot disk.
     if read_file("settings.conf") != SETTINGS or read_file("boot-good.env"):
         raise RuntimeError("interrupted state lost settings or published a record")
-    if read_file("boot-good.tmp") != env_block(release):
+    if read_file("boot-good.tmp") != env_block(confirmation):
         raise RuntimeError("no durable temporary record at simulated power cut")
     recovery = subprocess.run([e2fsck, "-p", state], capture_output=True, timeout=20)
     if recovery.returncode not in (0, 1):
@@ -224,7 +254,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
          LOGIN, once=(TRIAL, ACK))
     snapshot_state(expected)
     tool(e2fsck, "-fn", state)
-    for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(release))):
+    for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(confirmation))):
         if read_file(file) != data:
             raise RuntimeError(f"failed guest readback: {file}")
     if b"boot-good.tmp" in subprocess.check_output([debugfs, "-R", "ls -l /", state],
@@ -251,7 +281,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
          once=(TRIAL, PUBLISHED_SYNCED))
     snapshot_state(expected)
     cut_disk = digest(disk)
-    if read_file("settings.conf") != SETTINGS or read_file("boot-good.env") != env_block(release):
+    if read_file("settings.conf") != SETTINGS or read_file("boot-good.env") != env_block(confirmation):
         raise RuntimeError("interrupted committed state lost settings or acknowledgement")
     names = subprocess.check_output([debugfs, "-R", "ls -l /", state], timeout=20)
     if b"boot-good.tmp" in names:

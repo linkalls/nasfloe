@@ -370,7 +370,12 @@ For the healthy case, the hook briefly mounts only the fixture state
 partition writable, syncs a temporary file, renames it to publish the
 confirmation, then syncs, unmounts and restores read-only access. The host
 does not promote B: on the following cold boots, GRUB reads only the
-allowlisted key from the guest's state record and requires the exact release.
+allowlisted key from the guest's state record and requires a value that
+matches both the release and the current lab attempt. A preexisting
+acknowledgement for the same release from an earlier attempt cannot
+promote B after the new trial panics. In that case the next boot still
+selects A, and only the one-shot trial byte changes. The attempt value
+is generated per test run and is not a security credential.
 The test checks a clean ext4 state, identical fixture settings, no leftover
 temporary record, and no writes outside p3 other than the trial flag. Both
 subsequent boots must leave the entire disk unchanged. This fixture is not a
