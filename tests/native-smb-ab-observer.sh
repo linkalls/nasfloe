@@ -33,6 +33,27 @@ actual_state=$(readlink -f "/sys/dev/block/$state_dev")
 [ "$(cat "$actual_state/partition")" = 3 ]
 printf 'NASFLOE_NATIVE_STATE_UUID=%s\n' "$(blkid "/dev/${actual_state##*/}" | awk '
     {for(i=2;i<=NF;i++) if($i ~ /^UUID=/) {gsub(/"/,"",$i); print substr($i,6)}}')"
+# Only in this disposable guest: mount the other healthy slot without
+# replaying its journal. Run the shipped command while the mount is live.
+if [ "$slot" = A ] && printf '%s\n' "$status" | grep -qx 'inactive_slot_observation=B'; then
+    for sibling in "${actual%/*}"/*/partition; do
+        [ -f "$sibling" ] && [ "$(cat "$sibling")" = 4 ] || continue
+        fixture=${sibling%/*}
+        mountpoint=$(mktemp -d /run/nasfloe-slot-b.XXXXXX)
+        if mount -t ext4 -o ro,noload "/dev/${fixture##*/}" "$mountpoint"; then
+            during=$(nasfloe-update-status)
+            umount "$mountpoint"
+            rmdir "$mountpoint"
+            printf '%s\n' "$during" | grep -qx 'inactive_slot_observation=unverified'
+            ! printf '%s\n' "$during" | grep -q '^inactive_slot_capacity_bytes=' || exit 1
+            [ "$(nasfloe-update-status)" = "$status" ]
+            echo NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD
+        else
+            rmdir "$mountpoint"
+        fi
+        break
+    done
+fi
 if [ -f /etc/nasfloe-native-test-release ]; then
     printf 'NASFLOE_NATIVE_TEST_RELEASE=%s\n' "$(cat /etc/nasfloe-native-test-release)"
 fi

@@ -416,7 +416,11 @@ from the state filesystem.
 When both mounts match, the command can also report the observed inactive
 sibling and its capacity in bytes. It requires a unique, distinct partition
 at the expected index on the same kernel disk with the same capacity as the
-active slot. This does not establish exclusive access, partition integrity,
+active slot, with no overlap with other kernel-reported partitions and no
+extent beyond the disk. It withholds an inactive slot mounted in the command's
+mount namespace or with visible block holders. These are snapshots, not
+exclusive access or a lock: they do not rule out use by another namespace,
+swap, or programs with open devices. They do not establish GPT integrity,
 payload fit, or that a write would be safe. The command never opens the
 inactive block device.
 

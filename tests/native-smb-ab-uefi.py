@@ -331,6 +331,9 @@ def main():
                                        "inactive_slot_capacity_bytes=83886080"]
                 if target_fields != expected_target:
                     raise RuntimeError(f"incorrect inactive slot observation: {target_fields!r}")
+            if name in ("A", "staged_a"):
+                if check.stdout.count("NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD") != 1:
+                    raise RuntimeError("mounted inactive slot was not withheld and rediscovered")
             if name in ("A", "B", "staged_a", "staged_b"):
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
