@@ -36,5 +36,8 @@ printf 'NASFLOE_NATIVE_STATE_UUID=%s\n' "$(blkid "/dev/${actual_state##*/}" | aw
 if [ -f /etc/nasfloe-native-test-release ]; then
     printf 'NASFLOE_NATIVE_TEST_RELEASE=%s\n' "$(cat /etc/nasfloe-native-test-release)"
 fi
+if [ -f /opt/nasfloe-verify-test/run.sh ]; then
+    sh /opt/nasfloe-verify-test/run.sh
+fi
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

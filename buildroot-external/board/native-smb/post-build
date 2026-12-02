@@ -30,3 +30,6 @@ install -d -m 0755 "$target/etc/default"
 printf '%s\n' 'SEEDRNG_ARGS="--seed-dir=/run/seedrng --skip-credit"' > "$target/etc/default/seedrng"
 install -D -m 0755 "$board/state-readonly" "$target/etc/init.d/S40nasfloe-state"
 install -D -m 0755 "$board/update-status" "$target/usr/bin/nasfloe-update-status"
+# Reuse the native Samba profile's existing Nettle libraries.
+"$HOST_DIR/bin/x86_64-linux-gcc" -std=c11 -Os -Wall -Wextra -Werror \
+    "$board/update-verify.c" -o "$target/usr/bin/nasfloe-update-verify" -lhogweed -lnettle

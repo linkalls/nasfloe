@@ -412,3 +412,28 @@ single-slot boot or an inconsistent mount the corresponding result is unknown
 or unverified. `update_apply=unavailable` is unconditional. This command
 takes no arguments, never stages or applies updates, and reads no settings
 from the state filesystem.
+
+### Inspecting an offline update candidate (development)
+
+The native SMB profile also ships a read-only verifier for the
+`nasfloe-update-v1` manifest used by the native signed-update fixture:
+
+```sh
+nasfloe-update-verify /trusted/update.pub 1 /media/manifest /media/signature /media/slot.img
+```
+
+The key is a trusted local, raw 32-byte Ed25519 public key; the signature is
+64 raw bytes. The administrator supplies the locally trusted current release
+(1 in the example). Never take either value from the candidate download.
+The command verifies the signature over the exact manifest bytes, the native
+x86_64 board label, the increasing release number and the streaming SHA-256
+of a regular payload file. Successful output still says
+`update_apply=unavailable`. It does not install or stage a payload, approve
+any disk, or prove boot compatibility, secure boot, or rollback resistance.
+Use stable offline input files; approval of the observed bytes does not
+authorize later use of the same path. No production signing key is shipped.
+
+To exercise the installed command in normal OVMF A and B boots, add
+`--candidate-verify` to the native A/B harness. It uses ephemeral signing
+keys and a small streaming test payload, and rejects modified, replayed and
+wrong-board candidates, malformed signed fields and nonregular input.

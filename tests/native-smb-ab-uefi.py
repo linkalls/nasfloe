@@ -124,6 +124,41 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=Non
     return target
 
 
+def install_verify_fixtures(root, stage, fs, debugfs):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    signer = Ed25519PrivateKey.generate()
+    other = Ed25519PrivateKey.generate()
+    payload = bytes(range(256)) * 512 + b"!"
+    digest = hashlib.sha256(payload).hexdigest().encode()
+    manifest = (b"nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=2\nsize=131073\n"
+                b"sha256=" + digest + b"\n")
+    files = {"key": signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw),
+             "other-key": other.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw),
+             "manifest": manifest, "signature": signer.sign(manifest), "payload": payload,
+             "changed-manifest": manifest.replace(b"release=2", b"release=3"),
+             "changed-payload": b"x" + payload[1:], "short-payload": payload[:-1],
+             "run.sh": (root / "tests/native-smb-update-verify.sh").read_bytes()}
+    for name, content in (("wrong-board", manifest.replace(b"native", b"other")),
+                          ("padded", manifest.replace(b"release=2", b"release=02")),
+                          ("nul-digest", manifest.replace(digest, b"\0" + digest[1:]))):
+        files[name], files[name + ".sig"] = content, signer.sign(content)
+    directory = "/opt/nasfloe-verify-test"
+
+    def write(command):
+        subprocess.run([debugfs, "-w", "-R", command, fs], check=True, timeout=20)
+
+    write(f"mkdir {directory}")
+    for name, content in files.items():
+        source = stage / f"verify-{name}"
+        source.write_bytes(content)
+        target = f"{directory}/{name}"
+        write(f"write {source} {target}")
+        if subprocess.check_output([debugfs, "-R", f"cat {target}", fs], timeout=20) != content:
+            raise RuntimeError(f"candidate test fixture did not round-trip: {name}")
+
+
 def blank_slot(target, expected, indexes):
     _, parts = expected
     with target.open("r+b") as out:
@@ -155,6 +190,8 @@ def main():
                         help="also test host-verified health and persist a test boot choice")
     parser.add_argument("--guest-ready", action="store_true",
                         help="also persist readiness from within signed B on a disposable state partition")
+    parser.add_argument("--candidate-verify", action="store_true",
+                        help="exercise the installed read-only candidate verifier in A and B")
     cfg = parser.parse_args()
     if cfg.guest_ready and not cfg.ready:
         parser.error("--guest-ready requires --ready")
@@ -182,6 +219,8 @@ def main():
             stats = subprocess.check_output([debugfs, "-R", f"stat {target}", fs], text=True)
             if "Mode:  0755" not in stats:
                 raise RuntimeError("test observer installation failed")
+        if cfg.candidate_verify:
+            install_verify_fixtures(root, stage, fs, debugfs)
         image = Path(subprocess.check_output(
             [root / "scripts/build-native-smb-ab.sh", stage], text=True, timeout=60
         ).strip())
@@ -254,6 +293,9 @@ def main():
                 if observed_status != list(fields):
                     raise RuntimeError(f"incorrect native update status: {observed_status!r}")
             if name in ("A", "B", "staged_a", "staged_b"):
+                markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
+                if len(markers) != int(cfg.candidate_verify):
+                    raise RuntimeError("candidate verification missing or unexpected")
                 observed = re.findall(r"^NASFLOE_NATIVE_STATE_UUID=([0-9a-f-]{36})$", check.stdout, re.M)
                 if observed != [state_uuid]:
                     raise RuntimeError("A/B did not mount the same state filesystem")
