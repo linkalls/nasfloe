@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Boot a disposable Linux VM and verify its read-only block-device claim behavior."""
+import argparse
+import gzip
+import hashlib
+import lzma
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+MIB = 1024 * 1024
+HERE = Path(__file__).resolve().parent
+INIT = b"""#!/bin/busybox sh
+/bin/busybox mount -t devtmpfs devtmpfs /dev || /bin/busybox poweroff -f
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mkdir -p /a /b
+for module in /modules/*; do
+  [ -f "$module" ] || continue
+  /bin/busybox insmod "$module" || /bin/busybox poweroff -f
+done
+/bin/busybox grep "^MemAvailable:" /proc/meminfo
+n=0
+while [ ! -b /dev/vda2 ] && [ "$n" -lt 15 ]; do
+  /bin/busybox sleep 1
+  n=$((n + 1))
+done
+/claim && echo NASFLOE_CLAIM_PASS
+/bin/busybox poweroff -f
+"""
+
+
+def newc(items):
+    result = bytearray()
+    for inode, (name, mode, data) in enumerate(
+        [*items, ("TRAILER!!!", 0, b"")], 1
+    ):
+        name = name.encode() + b"\0"
+        fields = [inode, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
+        result += b"070701" + "".join(f"{n:08x}" for n in fields).encode() + name
+        result += b"\0" * (-len(result) % 4)
+        result += data
+        result += b"\0" * (-len(result) % 4)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--kernel", type=Path, required=True)
+    p.add_argument("--busybox", type=Path, required=True, help="static x86-64 BusyBox")
+    p.add_argument("--qemu", default="qemu-system-x86_64")
+    p.add_argument("--mkfs", default="mkfs.ext4")
+    p.add_argument("--module", type=Path, action="append", default=[],
+                   help="optional .ko or .ko.xz; repeat in dependency order")
+    p.add_argument("--cc", default="cc")
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory(prefix="nasfloe-claim-") as d:
+        d = Path(d)
+        probe, cpio, disk, fs = [d / n for n in ("claim", "init.gz", "disk", "ext4")]
+        subprocess.run([a.cc, "-static", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        str(HERE / "native-smb-exclusive-claim.c"), "-o", str(probe)], check=True)
+        modules = []
+        for i, path in enumerate(a.module):
+            data = path.read_bytes()
+            if path.suffix == ".xz":
+                data = lzma.decompress(data)
+            modules.append((f"modules/{i:04d}.ko", 0o100644, data))
+        cpio.write_bytes(gzip.compress(newc([
+            ("dev", 0o40755, b""), ("proc", 0o40755, b""), ("bin", 0o40755, b""),
+            ("bin/busybox", 0o100755, a.busybox.read_bytes()),
+            ("modules", 0o40755, b""), *modules,
+            ("init", 0o100755, INIT), ("claim", 0o100755, probe.read_bytes()),
+        ]), mtime=0))
+        with fs.open("wb") as f:
+            f.truncate(16 * MIB)
+        subprocess.run([a.mkfs, "-q", "-F", str(fs)], check=True)
+        ext4 = fs.read_bytes()
+        mbr = bytearray(512)
+        with disk.open("xb") as f:
+            for i, start in enumerate((2048, 34816)):
+                struct.pack_into("<B3sB3sII", mbr, 446 + 16 * i, 0,
+                                 b"\0" * 3, 0x83, b"\0" * 3, start, len(ext4) // 512)
+                f.seek(start * 512)
+                f.write(ext4)
+            mbr[510:] = b"\x55\xaa"
+            f.seek(0)
+            f.write(mbr)
+        before = hashlib.sha256(disk.read_bytes()).hexdigest()
+        r = subprocess.run([a.qemu, "-machine", "q35,accel=tcg", "-m", "256M", "-display", "none",
+                            "-vga", "none", "-nic", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
+                            "-kernel", str(a.kernel.resolve()), "-initrd", str(cpio),
+                            "-append", "console=ttyS0 rdinit=/init",
+                            "-drive", f"if=virtio,format=raw,readonly=on,file={disk}"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=90)
+        print(r.stdout, end="")
+        if r.returncode or "NASFLOE_CLAIM_PASS" not in r.stdout:
+            raise SystemExit("exclusive claim guest test did not pass")
+        if hashlib.sha256(disk.read_bytes()).hexdigest() != before:
+            raise SystemExit("fixture disk changed")
+        print(f"unchanged_virtual_disk={before} bytes={disk.stat().st_size}")
+
+
+if __name__ == "__main__":
+    main()
