@@ -53,6 +53,10 @@ if grep -qw nasfloe_guest_ack_cut=before-rename /proc/cmdline; then
 fi
 mv "$point/boot-good.tmp" "$point/boot-good.env" || fail publish
 sync
+if grep -qw nasfloe_guest_ack_cut=after-sync /proc/cmdline; then
+    echo NASFLOE_NATIVE_GUEST_ACK_PUBLISHED_SYNCED
+    while :; do sleep 1; done
+fi
 umount "$point" || fail durable-unmount
 trap - EXIT
 # Re-establish the readonly invariant for the rest of this boot.

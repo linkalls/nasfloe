@@ -8,6 +8,7 @@ from native_smb_ab_trial import LOGIN, PANIC, PRIOR, TRIAL, digest
 
 ACK = b"NASFLOE_NATIVE_GUEST_ACK_DURABLE"
 TEMP_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_TEMP_SYNCED"
+PUBLISHED_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_PUBLISHED_SYNCED"
 REJECTED = b"NASFLOE_NATIVE_GUEST_ACK_REJECTED"
 SETTINGS = b"schema=1\nname=native-guest-ack-test\n"
 
@@ -144,7 +145,8 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     restore_state_fixture()
     expected = arm()
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, ACK, LOGIN),
-         (REJECTED, PANIC, PROMOTED, TEMP_SYNCED, b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
+         (REJECTED, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED,
+          b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
          LOGIN, once=(TRIAL, ACK))
     snapshot_state(expected)
     tool(e2fsck, "-fn", state)
@@ -162,3 +164,27 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         if digest(disk) != promoted:
             raise RuntimeError("normal B reboot changed the fixture")
     print("NASFLOE_NATIVE_GUEST_ACK_OK state_only=true cold_boots=2", flush=True)
+
+
+    # Contrast the earlier boundary with a fresh trial whose rename and
+    # second sync have finished, but whose mount has not closed.
+    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_cut=after-sync",
+                   promotion=loader)
+    restore_state_fixture()
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, PUBLISHED_SYNCED),
+         (ACK, REJECTED, PANIC, PROMOTED, LOGIN, TEMP_SYNCED), PUBLISHED_SYNCED,
+         once=(TRIAL, PUBLISHED_SYNCED))
+    snapshot_state(expected)
+    cut_disk = digest(disk)
+    if read_file("settings.conf") != SETTINGS or read_file("boot-good.env") != env_block(release):
+        raise RuntimeError("interrupted committed state lost settings or acknowledgement")
+    names = subprocess.check_output([debugfs, "-R", "ls -l /", state], timeout=20)
+    if b"boot-good.tmp" in names:
+        raise RuntimeError("temporary record survives in interrupted committed state")
+    for _ in range(2):
+        check_health(boot, command, b, ro_root, same_state, release, promoted=True)
+        if digest(disk) != cut_disk:
+            raise RuntimeError("post-sync cold boot changed the interrupted disk")
+    print("NASFLOE_NATIVE_GUEST_ACK_POST_SYNC_CUT_OK selected=B cold_boots=2 state_only=true",
+          flush=True)

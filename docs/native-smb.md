@@ -381,3 +381,12 @@ journal and is then checked again; this never repairs the boot disk. The
 normal success case starts from pristine fixture state again. This tests a
 specific pre-rename boundary with QEMU writethrough, not every physical
 power-loss timing, device write cache, a hang/watchdog, or real hardware.
+
+
+A separate trial cuts the same kind of virtual disk after rename and the
+second sync, before unmount. It must leave the published acknowledgement
+and the original settings readable without any host repair. GRUB must
+select B on the interrupted disk, and two cold boots must leave it
+byte-identical. Only p3 and the consumed ESP flag can have changed during
+the trial. This demonstrates the post-sync boundary under the tested
+QEMU cache mode. It does not cover a cut between rename and sync.
