@@ -37,6 +37,19 @@ blkid "$dev" | awk -v token="UUID=\"$expected\"" '
     fail settings
 [ -z "$(awk -v dev="$state_id" -v point="$point" '$3==dev && $5!=point {print}' /proc/self/mountinfo)" ] ||
     fail duplicate-mount
+# Only the signed lab candidate can enter this stall. Leave disk mounts
+# readonly and let the virtual watchdog reset the VM, not a reboot command.
+if grep -qw nasfloe_guest_ack_watchdog=1 /proc/cmdline; then
+    modprobe i6300esb heartbeat=6 || fail watchdog-driver
+    [ "$(cat /sys/class/watchdog/watchdog0/identity)" = "i6300ESB timer" ] &&
+        [ "$(cat /sys/class/watchdog/watchdog0/timeout)" = 6 ] &&
+        [ -c /dev/watchdog0 ] || fail watchdog-identity
+    exec 9>/dev/watchdog0
+    [ "$(cat /sys/class/watchdog/watchdog0/state)" = active ] || fail watchdog-state
+    printf 1 >&9 || fail watchdog-keepalive
+    echo NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_ARMED
+    while :; do sleep 1; done
+fi
 umount "$point" || fail unmount
 mount -t ext4 -o rw,nodev,nosuid,noexec "$dev" "$point" || fail readonly-transition
 trap 'umount "$point" || echo NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED' EXIT

@@ -1,13 +1,16 @@
 """Native durable guest acknowledgement on a disposable virtual disk only."""
 import hashlib
+import json
 import os
 import subprocess
+import time
 
 from native_smb_ab_ready import PROMOTED, READONLY, SLOT_B, STOCK, check_health, promoted_entry
 from native_smb_ab_trial import LOGIN, PANIC, PRIOR, TRIAL, digest
 
 ACK = b"NASFLOE_NATIVE_GUEST_ACK_DURABLE"
 TEMP_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_TEMP_SYNCED"
+WATCHDOG = b"NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_ARMED"
 PUBLISHED_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_PUBLISHED_SYNCED"
 REJECTED = b"NASFLOE_NATIVE_GUEST_ACK_REJECTED"
 SETTINGS = b"schema=1\nname=native-guest-ack-test\n"
@@ -40,6 +43,48 @@ def install_guest(root, stage, candidate, debugfs, release, state_uuid):
     inode = subprocess.check_output([debugfs, "-R", f"stat {entry}", candidate], timeout=20)
     if b"Mode:  0755" not in inode:
         raise RuntimeError("guest acknowledgement fixture not executable")
+
+
+def watchdog_reboot(command, work, sequence):
+    """Require a device-triggered reset in one VM, rather than a host restart."""
+    serial, events, err = (work / f"native-watchdog.{ext}" for ext in ("serial", "qmp", "err"))
+    cmd = [arg for arg in command if arg != "-no-reboot"]
+    serial.write_bytes(b"")
+    cmd[cmd.index("-serial") + 1] = f"file:{serial}"
+    cmd += ["-device", "i6300esb", "-watchdog-action", "reset", "-qmp", "stdio"]
+    with events.open("wb") as monitor, err.open("wb") as errors:
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=monitor, stderr=errors) as vm:
+            try:
+                vm.stdin.write(b'{"execute":"qmp_capabilities","id":"enable"}\n')
+                vm.stdin.flush()
+                deadline = time.monotonic() + 100
+                while time.monotonic() < deadline and vm.poll() is None:
+                    if LOGIN in serial.read_bytes():
+                        vm.stdin.write(b'{"execute":"quit","id":"done"}\n')
+                        vm.stdin.flush()
+                        if vm.wait(timeout=5) != 0:
+                            raise RuntimeError("watchdog VM did not exit cleanly")
+                        break
+                    time.sleep(0.2)
+                else:
+                    raise RuntimeError(f"watchdog VM did not reach login: {err.read_text()}")
+            finally:
+                if vm.poll() is None:
+                    vm.kill()
+                    vm.wait(timeout=5)
+    trace = serial.read_bytes()
+    pos = [trace.find(marker) for marker in sequence]
+    if (any(v < 0 for v in pos) or pos != sorted(set(pos)) or
+            any(trace.count(m) != 1 for m in (TRIAL, WATCHDOG, PRIOR, LOGIN)) or
+            any(m in trace for m in (ACK, TEMP_SYNCED, PUBLISHED_SYNCED, REJECTED, PANIC, PROMOTED))):
+        raise RuntimeError(f"unexpected serial watchdog path:\n{trace[-12000:].decode(errors='replace')}")
+    log = [json.loads(line) for line in events.read_text().splitlines() if line]
+    reset = [item for item in log if item.get("event") in ("WATCHDOG", "RESET")]
+    if ([item["event"] for item in reset] != ["WATCHDOG", "RESET"] or
+            reset[0].get("data", {}).get("action") != "reset" or
+            not any(item.get("id") == "done" and "return" in item for item in log)):
+        raise RuntimeError(f"expected one device-caused reset: {log!r}")
+
 
 
 def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
@@ -109,6 +154,18 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     def read_file(name):
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
+
+    # Healthy settings plus a deliberately unresponsive trial service:
+    # expire the armed device before the first writable state mount.
+    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_watchdog=1",
+                   promotion=loader)
+    restore_state_fixture()
+    expected = arm()
+    watchdog_reboot(command, work, (TRIAL, b, ro_root, READONLY, SLOT_B, WATCHDOG,
+                                   PRIOR, b"nasfloe_slot=A root=PARTUUID=", LOGIN))
+    verify_consumed(expected)
+    good_boot("guest-watchdog-cold")
+    print("NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_OK rollback=A esp_flag_only=true", flush=True)
 
     # Deliberately cut power after the guest syncs the temporary file.
     # No host rearm, filesystem repair or promotion before the next boot.

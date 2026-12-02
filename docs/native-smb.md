@@ -390,3 +390,13 @@ select B on the interrupted disk, and two cold boots must leave it
 byte-identical. Only p3 and the consumed ESP flag can have changed during
 the trial. This demonstrates the post-sync boundary under the tested
 QEMU cache mode. It does not cover a cut between rename and sync.
+
+
+The same fixture also simulates a hung B readiness service after the
+state has been checked, but before any writable mount or acknowledgement.
+Only signed trial B in a private QEMU run arms the emulated i6300esb and
+stops its keepalives. The harness requires exactly one WATCHDOG and RESET
+event in the same VM process, then A login. Only the consumed ESP flag
+may change. A subsequent cold boot must leave all disk bytes unchanged.
+This models a stall after the watchdog is armed, not earlier boot hangs
+or physical watchdog hardware. Stock Nasfloe does not arm this watchdog.
