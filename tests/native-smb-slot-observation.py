@@ -75,6 +75,46 @@ def main():
         holder.unlink()
         check("holder removed", True)
 
+        # The stub supplies verifier output, not a signed input. The real
+        # cryptographic integration is exercised separately in QEMU.
+        verifier = root / "usr/bin/nasfloe-update-verify"
+        verifier.parent.mkdir(parents=True)
+        verifier.write_text(f"""#!/bin/sh
+case "$1" in
+    --installed-policy-status) exit 1 ;;
+    --installed) ;;
+    *) exit 2 ;;
+esac
+case "$2" in
+    invalid) exit 1 ;;
+    malformed) size=010 ;;
+    race) printf '401\\n' > "{start}"; printf '601\\n' > "{disk / 'mock5/start'}"; size=102400 ;;
+    *) size=$2 ;;
+esac
+printf 'candidate_bytes=verified\\nrelease=2\\nsize=%s\\nupdate_apply=unavailable\\n' "$size"
+""")
+        verifier.chmod(0o755)
+
+        def fit(label, size, code, result):
+            proc = subprocess.run(["sh", script, "--candidate", size, "sig", "payload"],
+                                  capture_output=True, text=True, timeout=10)
+            fields = proc.stdout.splitlines()
+            if (proc.returncode != code or
+                [line for line in fields if line.startswith("candidate_fit=")] != [f"candidate_fit={result}"] or
+                "update_apply=unavailable" not in fields or
+                (result == "unverified" and any(x.startswith("verified_candidate_size_bytes=") for x in fields))):
+                raise RuntimeError(f"{label}: {proc.returncode}: {fields}, {proc.stderr}")
+            print(f"{label}: OK")
+
+        fit("exact capacity", "102400", 0, "within_observed_capacity")
+        fit("one byte over capacity", "102401", 1, "too_large")
+        fit("malformed verifier output", "malformed", 1, "unverified")
+        fit("verifier rejects candidate", "invalid", 1, "unverified")
+        fit("extent changes while verifying", "race", 1, "unverified")
+        write(start, "400")
+        write(mountinfo, mounts + "\n6 4 8:4 / /fixture ro - ext4 /dev/mock4 ro")
+        fit("mounted target blocks comparison", "102400", 1, "unverified")
+
 
 if __name__ == "__main__":
     main()

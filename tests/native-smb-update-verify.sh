@@ -28,6 +28,23 @@ else
 fi
 next=$(printf '%s\n' "$good" | sed 's/^release=2$/release=3/')
 [ "$("$verify" --installed next-manifest next-signature payload)" = "$next" ]
+# Only the signed, verified length is eligible for a size comparison.
+fit() {
+    expected_rc=$1 expected_fit=$2
+    shift 2
+    rc=0
+    result=$(nasfloe-update-status --candidate "$@" 2>/dev/null) || rc=$?
+    [ "$rc" = "$expected_rc" ]
+    printf '%s\n' "$result" | grep -qx "candidate_fit=$expected_fit"
+    printf '%s\n' "$result" | grep -qx 'update_apply=unavailable'
+}
+fit 0 within_observed_capacity next-manifest next-signature payload
+fit 1 unverified next-manifest next-signature changed-payload
+big=$(mktemp /run/nasfloe-oversize.XXXXXX)
+dd if=/dev/null of="$big" bs=1 seek=83886081 count=0 2>/dev/null
+fit 1 too_large oversize oversize.sig "$big"
+rm "$big"
+echo NASFLOE_NATIVE_CANDIDATE_FIT_OK
 reject 'release must increase' --installed stale stale.sig payload
 reject 'payload digest mismatch' --installed next-manifest next-signature changed-payload
 # Bind-mount the same policy inode at the same name. Device, owner, mode

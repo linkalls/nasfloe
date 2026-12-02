@@ -161,6 +161,18 @@ def install_verify_fixtures(root, stage, fs, debugfs):
     files["committed-env"] = env_block(EXPECTED_NATIVE_UPDATE)
     files["next-manifest"] = files["changed-manifest"]
     files["next-signature"] = signer.sign(files["next-manifest"])
+    # A valid, signed 80 MiB + 1 byte candidate exceeds the 80 MiB slot.
+    # Only its manifest is inserted into the fixture; the guest creates a
+    # sparse, all-zero regular payload on tmpfs.
+    oversize = 80 * 1024**2 + 1
+    digest = hashlib.sha256()
+    chunk = bytes(1024**2)
+    for _ in range(80):
+        digest.update(chunk)
+    digest.update(b"\0")
+    content = (f"nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=3\n"
+               f"size={oversize}\nsha256={digest.hexdigest()}\n").encode()
+    files["oversize"], files["oversize.sig"] = content, signer.sign(content)
     directory = "/opt/nasfloe-verify-test"
 
     def write(command):
@@ -338,6 +350,9 @@ def main():
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
                     raise RuntimeError("candidate verification missing or unexpected")
+                fits = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_FIT_OK$", check.stdout, re.M)
+                if len(fits) != int(cfg.candidate_verify):
+                    raise RuntimeError("capacity preflight missing or unexpected")
                 counters = re.findall(r"^NASFLOE_NATIVE_POLICY_COUNTER=([12])$", check.stdout, re.M)
                 if counters != (["2" if name == "staged_b" else "1"] if cfg.candidate_verify else []):
                     raise RuntimeError(f"incorrect slot policy result: {counters!r}")

@@ -410,7 +410,8 @@ ext4 state mount on partition 3 of that same disk. These are observations, not
 verification of firmware, a signed update, or permission to write. On a
 single-slot boot or an inconsistent mount the corresponding result is unknown
 or unverified. `update_apply=unavailable` is unconditional. This command
-takes no arguments, never stages or applies updates, and reads no settings
+in its argument-free mode reports status only. It never stages or applies
+updates and reads no settings
 from the state filesystem.
 
 When both mounts match, the command can also report the observed inactive
@@ -421,7 +422,7 @@ extent beyond the disk. It withholds an inactive slot mounted in the command's
 mount namespace or with visible block holders. These are snapshots, not
 exclusive access or a lock: they do not rule out use by another namespace,
 swap, or programs with open devices. They do not establish GPT integrity,
-payload fit, or that a write would be safe. The command never opens the
+candidate compatibility, or that a write would be safe. The command never opens the
 inactive block device.
 
 ### Inspecting an offline update candidate (development)
@@ -490,6 +491,22 @@ policy, an unconfigured verifier and a rejected policy. It shows
 `--installed` accept the policy. `device_release_floor=unavailable`
 and `update_apply=unavailable` are explicit: no device-wide floor is
 consumed and no command here installs an update.
+
+To compare a verified candidate's byte length against the inactive slot:
+
+```sh
+nasfloe-update-status --candidate /media/manifest /media/signature /media/slot.img
+```
+
+This requires a matching read-only A/B layout and runs the installed verifier
+with its running-image policy. The observer compares the slot, device and
+extent observations before and after verification. It exits zero only for
+`candidate_fit=within_observed_capacity`; `too_large` or `unverified` exit 1.
+This compares sizes, not filesystem, firmware, boot compatibility or release
+approval. It does not lock the device, protect against all concurrent
+changes, consume a device-wide release floor or enable staging or writes.
+The QEMU fixture checks a valid small candidate, a tampered payload and
+a valid signed candidate exceeding the slot by one byte.
 
 With `--candidate-verify --signed-stage --trial`, the disposable test
 provisions release 1 in A and release 2 in the signed B slot under the
