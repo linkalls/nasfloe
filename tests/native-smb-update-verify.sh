@@ -19,16 +19,24 @@ reject() {
         exit 1
     }
 }
-[ "$("$verify" --installed manifest signature payload)" = "$good" ]
+if [ -f /etc/nasfloe-native-test-release ]; then
+    expected=2
+    reject 'release must increase' --installed manifest signature payload
+else
+    expected=1
+    [ "$("$verify" --installed manifest signature payload)" = "$good" ]
+fi
+next=$(printf '%s\n' "$good" | sed 's/^release=2$/release=3/')
+[ "$("$verify" --installed next-manifest next-signature payload)" = "$next" ]
 reject 'release must increase' --installed stale stale.sig payload
-reject 'payload digest mismatch' --installed manifest signature changed-payload
+reject 'payload digest mismatch' --installed next-manifest next-signature changed-payload
 # Bind-mount the same policy inode at the same name. Device, owner, mode
 # and bytes still match; only the kernel mount ID distinguishes it.
 policy=/etc/nasfloe-update-policy
 mount --bind "$policy" "$policy"
-reject 'installed policy absent or not part of the root mount' --installed manifest signature payload
+reject 'installed policy absent or not part of the root mount' --installed next-manifest next-signature payload
 umount "$policy"
-[ "$("$verify" --installed manifest signature payload)" = "$good" ]
+[ "$("$verify" --installed next-manifest next-signature payload)" = "$next" ]
 reject 'invalid signature' other-key 1 manifest signature payload
 reject 'invalid signature' key 1 changed-manifest signature payload
 reject 'payload digest mismatch' key 1 manifest signature changed-payload
@@ -43,4 +51,5 @@ mkfifo /run/nasfloe-verify-fifo
 reject 'expected regular file' key 1 manifest signature /run/nasfloe-verify-symlink
 reject 'expected regular file' key 1 manifest signature /run/nasfloe-verify-fifo
 rm /run/nasfloe-verify-symlink /run/nasfloe-verify-fifo
+printf 'NASFLOE_NATIVE_POLICY_COUNTER=%s\n' "$expected"
 echo NASFLOE_NATIVE_CANDIDATE_VERIFY_OK

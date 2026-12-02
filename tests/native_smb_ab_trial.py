@@ -54,7 +54,7 @@ def boot(command, required, forbidden, final, once=()):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False):
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
@@ -108,9 +108,12 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     ro_root = b"Mounted root (ext4 filesystem) readonly"
     same_state = f"NASFLOE_NATIVE_STATE_UUID={state_uuid}".encode()
 
+    a_counter = (b"NASFLOE_NATIVE_POLICY_COUNTER=1",) if verify_counter else ()
+
     def good_boot(label):
         before = digest(disk)
-        boot(command, (PRIOR, a, ro_root, same_state, LOGIN), (TRIAL, b, PANIC), LOGIN)
+        boot(command, (PRIOR, a, ro_root, same_state) + a_counter + (LOGIN,),
+             (TRIAL, b, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2"), LOGIN)
         if digest(disk) != before:
             raise RuntimeError(f"{label} changed the disk")
         print(f"NASFLOE_NATIVE_TRIAL_A_OK {label}", flush=True)
@@ -163,7 +166,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     install_config(2)
     expected = arm()
     restartable = [argument for argument in command if argument != "-no-reboot"]
-    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state, LOGIN),
+    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state) + a_counter + (LOGIN,),
          (), LOGIN, once=(TRIAL, PANIC, PRIOR))
     verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)

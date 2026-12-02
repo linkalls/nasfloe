@@ -34,7 +34,7 @@ def sha256_ranges(path, start, length):
     return path.stat().st_size, digest.hexdigest()
 
 
-def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None):
+def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None, *, verify_policy=None):
     # Host test only: its only writable disk is a regular file constructed in
     # our private temp directory. Never take a target path from guest input.
     sys.path.insert(0, str(root / "tools"))
@@ -60,6 +60,15 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=Non
     if guest_uuid is not None:
         from native_smb_ab_guest import install_guest
         install_guest(root, stage, candidate, debugfs, EXPECTED_NATIVE_UPDATE, guest_uuid)
+    if verify_policy is not None:
+        policy_path = "/etc/nasfloe-update-policy"
+        policy_b = stage / "verify-policy-b"
+        policy_b.write_bytes(verify_policy.replace(b"release=1\n", b"release=2\n"))
+        for command in (f"rm {policy_path}", f"write {policy_b} {policy_path}"):
+            subprocess.run([debugfs, "-w", "-R", command, candidate], check=True, timeout=20)
+        if subprocess.check_output([debugfs, "-R", f"cat {policy_path}", candidate],
+                                   timeout=20) != policy_b.read_bytes():
+            raise RuntimeError("B policy failed readback")
     e2fsck = debugfs.with_name("e2fsck")
     subprocess.run([e2fsck, "-fn", candidate], check=True, timeout=20)
 
@@ -147,6 +156,8 @@ def install_verify_fixtures(root, stage, fs, debugfs):
                           ("padded", manifest.replace(b"release=2", b"release=02")),
                           ("nul-digest", manifest.replace(digest, b"\0" + digest[1:]))):
         files[name], files[name + ".sig"] = content, signer.sign(content)
+    files["next-manifest"] = files["changed-manifest"]
+    files["next-signature"] = signer.sign(files["next-manifest"])
     directory = "/opt/nasfloe-verify-test"
 
     def write(command):
@@ -161,6 +172,7 @@ def install_verify_fixtures(root, stage, fs, debugfs):
         write(f"write {source} {target}")
         if subprocess.check_output([debugfs, "-R", f"cat {target}", fs], timeout=20) != content:
             raise RuntimeError(f"candidate test fixture did not round-trip: {name}")
+    return files["installed-policy"]
 
 
 def blank_slot(target, expected, indexes):
@@ -223,8 +235,7 @@ def main():
             stats = subprocess.check_output([debugfs, "-R", f"stat {target}", fs], text=True)
             if "Mode:  0755" not in stats:
                 raise RuntimeError("test observer installation failed")
-        if cfg.candidate_verify:
-            install_verify_fixtures(root, stage, fs, debugfs)
+        verify_policy = install_verify_fixtures(root, stage, fs, debugfs) if cfg.candidate_verify else None
         image = Path(subprocess.check_output(
             [root / "scripts/build-native-smb-ab.sh", stage], text=True, timeout=60
         ).strip())
@@ -244,7 +255,7 @@ def main():
             state_uuid = str(uuid.UUID(bytes=source.read(16)))
         if cfg.signed_stage:
             staged = exercise_signed_stage(root, stage, image, expected, debugfs,
-                                           state_uuid if cfg.guest_ready else None)
+                                           state_uuid if cfg.guest_ready else None, verify_policy=verify_policy)
             # First boot is stock A without any bootloader change. Then use a
             # separate copy with A's primary superblock blanked to exercise
             # the already-tested loader fallback, not an updater promotion.
@@ -300,6 +311,9 @@ def main():
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
                     raise RuntimeError("candidate verification missing or unexpected")
+                counters = re.findall(r"^NASFLOE_NATIVE_POLICY_COUNTER=([12])$", check.stdout, re.M)
+                if counters != (["2" if name == "staged_b" else "1"] if cfg.candidate_verify else []):
+                    raise RuntimeError(f"incorrect slot policy result: {counters!r}")
                 observed = re.findall(r"^NASFLOE_NATIVE_STATE_UUID=([0-9a-f-]{36})$", check.stdout, re.M)
                 if observed != [state_uuid]:
                     raise RuntimeError("A/B did not mount the same state filesystem")
@@ -310,7 +324,7 @@ def main():
             from native_smb_ab_trial import exercise_trial
             exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars,
                            state_uuid, EXPECTED_NATIVE_UPDATE if cfg.ready else None,
-                           guest_ready=cfg.guest_ready)
+                           guest_ready=cfg.guest_ready, verify_counter=cfg.candidate_verify)
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 

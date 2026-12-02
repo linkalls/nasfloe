@@ -472,3 +472,11 @@ This relies on the integrity of the running image and its mount namespace.
 It does not implement secure boot, a device-wide rollback counter, key
 rotation, or write authorization. After falling back to an older slot, the
 counter in that older running image is still its own release counter.
+
+With `--candidate-verify --signed-stage --trial`, the disposable test
+provisions release 1 in A and release 2 in the signed B slot under the
+same test public key. The read-only verifier accepts the signed release 2
+in A, rejects it in B, and accepts signed release 3 in both. After B's
+failed trial returns to A, A again accepts release 2. This is evidence
+that the running image supplies the counter, not a device-wide rollback
+guarantee. None of these verifier checks apply an update.
