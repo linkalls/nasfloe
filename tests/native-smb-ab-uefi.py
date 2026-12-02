@@ -322,6 +322,15 @@ def main():
                     expected_policy += ["device_release_floor=unavailable"]
                 if policy_fields != expected_policy:
                     raise RuntimeError(f"incorrect native update policy status: {policy_fields!r}")
+                target_fields = re.findall(
+                    r"^(?:inactive_slot_observation|inactive_slot_capacity_bytes)=[a-zA-Z_0-9]+$",
+                    check.stdout, re.M)
+                expected_target = []
+                if state == "sibling_readonly":
+                    expected_target = [f"inactive_slot_observation={'B' if slot == 'A' else 'A'}",
+                                       "inactive_slot_capacity_bytes=83886080"]
+                if target_fields != expected_target:
+                    raise RuntimeError(f"incorrect inactive slot observation: {target_fields!r}")
             if name in ("A", "B", "staged_a", "staged_b"):
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):

@@ -413,6 +413,13 @@ or unverified. `update_apply=unavailable` is unconditional. This command
 takes no arguments, never stages or applies updates, and reads no settings
 from the state filesystem.
 
+When both mounts match, the command can also report the observed inactive
+sibling and its capacity in bytes. It requires a unique, distinct partition
+at the expected index on the same kernel disk with the same capacity as the
+active slot. This does not establish exclusive access, partition integrity,
+payload fit, or that a write would be safe. The command never opens the
+inactive block device.
+
 ### Inspecting an offline update candidate (development)
 
 The native SMB profile also ships a read-only verifier for the

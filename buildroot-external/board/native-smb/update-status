@@ -42,3 +42,35 @@ else
     printf 'candidate_policy=not_configured\n'
 fi
 printf 'device_release_floor=unavailable\n'
+
+# Observe geometry only. This does not open a block device, verify a
+# candidate, or establish that writing would be safe.
+observe_target() {
+    disk=${root%/*}
+    case "$disk" in /sys/devices/*) ;; *) return 1 ;; esac
+    [ -f "$disk/dev" ] && [ ! -e "$disk/partition" ] || return 1
+    inactive=A expected_part=2
+    if [ "$slot" = A ]; then inactive=B expected_part=4; fi
+    matches=0 target=
+    for entry in "$disk"/*/partition; do
+        [ -f "$entry" ] || continue
+        number=$(cat "$entry") || return 1
+        [ "$number" = "$expected_part" ] || continue
+        matches=$((matches + 1))
+        target=${entry%/*}
+    done
+    [ "$matches" = 1 ] && [ "$target" != "$root" ] && [ "$target" != "$state" ] || return 1
+    target_dev=$(cat "$target/dev") && start=$(cat "$target/start") &&
+    sectors=$(cat "$target/size") && root_sectors=$(cat "$root/size") || return 1
+    printf '%s\n' "$target_dev" | grep -Eq '^[0-9]+:[0-9]+$' || return 1
+    [ "$target_dev" != "$root_dev" ] && [ "$target_dev" != "$state_dev" ] &&
+    [ "$(readlink -f "/sys/dev/block/$target_dev")" = "$target" ] || return 1
+    for n in "$start" "$sectors"; do
+        case "$n" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${#n}" -le 15 ] && [ "$n" -gt 0 ] || return 1
+    done
+    [ "$sectors" = "$root_sectors" ] || return 1
+    printf 'inactive_slot_observation=%s\ninactive_slot_capacity_bytes=%s\n' \
+        "$inactive" "$((sectors * 512))"
+}
+observe_target 2>/dev/null || printf 'inactive_slot_observation=unverified\n'
