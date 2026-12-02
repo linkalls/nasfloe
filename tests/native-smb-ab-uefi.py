@@ -148,7 +148,11 @@ def main():
                         help="also stage a signed update on a disposable host fixture")
     parser.add_argument("--trial", action="store_true",
                         help="also test native one-shot rollback after a signed B stage")
+    parser.add_argument("--ready", action="store_true",
+                        help="also test host-verified health and persist a test boot choice")
     cfg = parser.parse_args()
+    if cfg.ready and not cfg.trial:
+        parser.error("--ready requires --trial")
     if cfg.trial and not cfg.signed_stage:
         parser.error("--trial requires --signed-stage")
     root = Path(__file__).resolve().parent.parent
@@ -235,7 +239,8 @@ def main():
                 raise RuntimeError("unexpected native update marker")
         if cfg.trial:
             from native_smb_ab_trial import exercise_trial
-            exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars, state_uuid)
+            exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars,
+                           state_uuid, EXPECTED_NATIVE_UPDATE if cfg.ready else None)
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 

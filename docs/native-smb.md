@@ -336,3 +336,17 @@ timed reboot, and A reaching login with its original read-only state.
 The test compares all disk bytes again and performs a further cold
 boot of A. This covers kernel panics that reach the panic handler, not
 hangs, failures before the timer is active, or a hardware watchdog.
+
+Add `--ready` after `--signed-stage --trial` for the separate
+host-observed promotion test. A wrong state UUID lets the staged
+system reach login but does not qualify it: only the consumed trial
+flag changes and the next boot selects A. With the expected UUID,
+the isolated host requires a read-only root and state, the existing
+stock checks (including locked root and no SMB), the exact release
+marker from B, and B reaching login. Only then does the **test
+harness**, not the guest, record that release as bootable in the
+throwaway ESP. The loader accepts only an exact release-token match.
+Two cold boots must then select B with no writes. Whole-disk hashes
+also verify all bytes outside the ESP stay unchanged by promotion.
+This does not implement production boot confirmation, authenticated
+attestation, a storage write/health check, or in-OS updates.

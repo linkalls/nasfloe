@@ -54,7 +54,7 @@ def boot(command, required, forbidden, final, once=()):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None):
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
@@ -80,8 +80,11 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid)
     def tool(*args):
         subprocess.run(args, check=True, timeout=20, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
 
-    def install_config(panic_seconds):
-        config.write_text(template.replace("@PANIC@", str(panic_seconds)))
+    def install_config(panic_seconds, *, init="init=/bin/false", trial_state=state_uuid,
+                       promotion=""):
+        config.write_text(template.replace("@PANIC@", str(panic_seconds))
+                          .replace("@TRIAL_INIT@", init).replace("@TRIAL_STATE@", trial_state)
+                          .replace("@PROMOTION@", promotion))
         tool(host / "grub-script-check", config)
         tool(host / "mcopy", "-o", "-i", esp, config, f"::EFI/BOOT/{config.name}")
 
@@ -165,5 +168,48 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid)
     verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)
     good_boot("after-auto-reboot")
+    def outside_esp():
+        with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            outside = hashlib.sha256()
+            with memoryview(mm) as view:
+                outside.update(view[:esp_start])
+                outside.update(view[esp_start + esp_length:])
+            return len(mm), outside.hexdigest()
+
+    if ready_release is not None:
+        import re
+
+        from native_smb_ab_ready import check_health, check_missing_state, promoted_entry
+
+        if not re.fullmatch(r"[a-z0-9-]{1,64}", ready_release):
+            raise ValueError("expected a bounded fixture release token")
+        promotion = promoted_entry(b_uuid, state_uuid, ready_release)
+        # Invalid trial state proves the staged system cannot be promoted just
+        # because it reached login. No promotion write occurs on this path.
+        install_config(0, init="", trial_state="00000000-0000-0000-0000-000000000001",
+                       promotion=promotion)
+        expected = arm()
+        check_missing_state(boot, command, b, ro_root)
+        verify_consumed(expected)
+        good_boot("after-missing-state")
+
+        install_config(0, init="", promotion=promotion)
+        expected = arm()
+        check_health(boot, command, b, ro_root, same_state, ready_release)
+        verify_consumed(expected)
+        outside_before = outside_esp()
+        # The host harness records the checked result on this throwaway ESP.
+        # The guest neither writes the ESP nor authenticates the observation.
+        tool(host / "grub-editenv", env, "set", "nasfloe_trial=0",
+             f"nasfloe_good={ready_release}")
+        tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+        if outside_esp() != outside_before:
+            raise RuntimeError("promotion touched something outside the fixture ESP")
+        promoted = digest(disk)
+        for _ in range(2):
+            check_health(boot, command, b, ro_root, same_state, ready_release, promoted=True)
+            if digest(disk) != promoted:
+                raise RuntimeError("promoted reboot wrote to the disk")
+        print("NASFLOE_NATIVE_HEALTH_PROMOTION_OK cold_boots=2", flush=True)
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")
