@@ -100,7 +100,9 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     loader = promoted_entry(b_uuid, state_uuid, release)
     loader = loader.replace('${env_file}', '($bootdisk,gpt3)/boot-good.env')
     tool(build / "host/bin/grub-editenv", work / "grubenv", "unset", "nasfloe_good")
-    install_config(0, init="nasfloe_guest_ack=1", promotion=loader)
+    expected_release = int(release.rsplit("-", 1)[1])
+    acknowledge = f"nasfloe_guest_ack=1 nasfloe_guest_ack_expected={expected_release}"
+    install_config(0, init=acknowledge, promotion=loader)
 
     # A real trial with the right p3 UUID but a missing settings sentinel may
     # reach login, yet the guest must not write any acknowledgement.
@@ -156,9 +158,23 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
 
+    # A valid signed candidate and known settings are not sufficient if
+    # the pending release differs from the verified running-image policy.
+    install_config(0, init=f"nasfloe_guest_ack=1 nasfloe_guest_ack_expected={expected_release + 1}",
+                   promotion=loader)
+    restore_state_fixture()
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B,
+                   REJECTED + b" running-release", LOGIN),
+         (ACK, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED), LOGIN)
+    verify_consumed(expected)
+    good_boot("guest-denied-release", floor=1)
+    print("NASFLOE_NATIVE_GUEST_ACK_RELEASE_MISMATCH_OK rollback=A state_unchanged=true",
+          flush=True)
+
     # Healthy settings plus a deliberately unresponsive trial service:
     # expire the armed device before the first writable state mount.
-    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_watchdog=1",
+    install_config(0, init=f"{acknowledge} nasfloe_guest_ack_watchdog=1",
                    promotion=loader)
     restore_state_fixture()
     expected = arm()
@@ -170,7 +186,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
 
     # Deliberately cut power after the guest syncs the temporary file.
     # No host rearm, filesystem repair or promotion before the next boot.
-    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_cut=before-rename",
+    install_config(0, init=f"{acknowledge} nasfloe_guest_ack_cut=before-rename",
                    promotion=loader)
     restore_state_fixture()
     expected = arm()
@@ -199,7 +215,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
 
     # Start the successful case from the exact pristine test state again,
     # not from the interrupted disk's journal or leftover temporary entry.
-    install_config(0, init="nasfloe_guest_ack=1", promotion=loader)
+    install_config(0, init=acknowledge, promotion=loader)
     restore_state_fixture()
     expected = arm()
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, ACK, LOGIN),
@@ -226,7 +242,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
 
     # Contrast the earlier boundary with a fresh trial whose rename and
     # second sync have finished, but whose mount has not closed.
-    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_cut=after-sync",
+    install_config(0, init=f"{acknowledge} nasfloe_guest_ack_cut=after-sync",
                    promotion=loader)
     restore_state_fixture()
     expected = arm()

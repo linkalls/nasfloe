@@ -8,6 +8,17 @@ fail() { echo "NASFLOE_NATIVE_GUEST_ACK_REJECTED $1"; exit 1; }
 
 [ "$(cat /etc/nasfloe-image-slot)" = B ] || fail slot
 [ "$(cat /etc/nasfloe-native-test-release)" = native-update-test-release-2 ] || fail release
+# The harness supplies the release number from the verified test manifest.
+# A release-marker string alone cannot confirm a mismatched running policy.
+expected_release=$(awk '{
+    for (i=1; i<=NF; i++) if ($i ~ /^nasfloe_guest_ack_expected=/) {
+        n++; value=substr($i, length("nasfloe_guest_ack_expected=")+1)
+    }
+} END {if(n!=1 || value !~ /^[1-9][0-9]*$/ || length(value)>18) exit 1; print value}' /proc/cmdline) ||
+    fail expected-release
+policy=$(/usr/bin/nasfloe-update-verify --installed-policy-status) || fail running-policy
+[ "$policy" = "$(printf 'candidate_policy=running_image\nrunning_release=%s' "$expected_release")" ] ||
+    fail running-release
 # Reuse the stock mount's checks, then independently bind that result to the
 # actual mounted B, its p3 sibling and the exact UUID recorded by the harness.
 mount_id() {

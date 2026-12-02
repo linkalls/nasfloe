@@ -351,13 +351,20 @@ also verify all bytes outside the ESP stay unchanged by promotion.
 This does not implement production boot confirmation, authenticated
 attestation, a storage write/health check, or in-OS updates.
 
-Add `--guest-ready` to the same invocation to test a separate, guest-owned
+Add `--guest-ready --candidate-verify` to test a separate, guest-owned
 confirmation path. The fixture inserts a test-only boot hook into the signed
-B candidate. It runs only for an armed trial, after the existing read-only
-state checks. It identifies the mounted B root and p3 on the same virtual
-disk, checks the expected UUID, release and fixture settings, and rejects an
-absent settings sentinel. The rejected case boots A next and changes only
-the consumed trial flag.
+B candidate. It runs only for an armed trial and requires a single canonical
+pending release number that matches the running image's installed policy.
+An intact signed candidate with healthy settings but a different pending
+release must reject confirmation before mounting state writable. The
+following boot selects A, and the whole-disk hash allows only consumption
+of the one-shot trial flag.
+
+The hook also identifies the read-only mounted B root and p3 on the same
+virtual disk and checks the expected state UUID, release marker and fixture
+settings. The missing-settings test separately verifies the same rollback
+and disk-write bounds. The pending number is supplied by the test harness;
+this is not boot attestation or a production authorization mechanism.
 
 For the healthy case, the hook briefly mounts only the fixture state
 partition writable, syncs a temporary file, renames it to publish the

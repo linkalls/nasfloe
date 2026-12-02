@@ -259,8 +259,8 @@ def main():
     cfg = parser.parse_args()
     if cfg.floor_observation and (cfg.signed_stage or not cfg.candidate_verify):
         parser.error("--floor-observation requires --candidate-verify without --signed-stage")
-    if cfg.guest_ready and not cfg.ready:
-        parser.error("--guest-ready requires --ready")
+    if cfg.guest_ready and not (cfg.ready and cfg.candidate_verify):
+        parser.error("--guest-ready requires --ready and --candidate-verify")
     if cfg.ready and not cfg.trial:
         parser.error("--ready requires --trial")
     if cfg.trial and not cfg.signed_stage:
