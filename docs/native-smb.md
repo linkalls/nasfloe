@@ -324,7 +324,15 @@ read-only ext4 root mounts, by starting a test init that exits. On
 the next cold boot, and again on a second cold boot, A reaches login
 with the same read-only state. The full disk checksum must differ
 from the armed test copy only at one flag byte within the ESP; the
-original staged image is unchanged. The harness deliberately cuts
-power on the panic: it does not test an automatic reboot watchdog,
+original staged image is unchanged. The first case deliberately cuts
+power on the panic. The fixture does not test a watchdog,
 persistent health acknowledgement, promotion, or power loss during
 the flag write. Nothing here writes an installed system.
+
+The same command also repeats the test with a two-second **trial-only**
+kernel panic timer. In one uninterrupted QEMU process, the serial
+transcript must show exactly one B trial and panic, the kernel's
+timed reboot, and A reaching login with its original read-only state.
+The test compares all disk bytes again and performs a further cold
+boot of A. This covers kernel panics that reach the panic handler, not
+hangs, failures before the timer is active, or a hardware watchdog.

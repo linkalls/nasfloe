@@ -22,7 +22,7 @@ def digest(path):
         return hashlib.file_digest(raw, "sha256").hexdigest()
 
 
-def boot(command, required, forbidden, final):
+def boot(command, required, forbidden, final, once=()):
     log = bytearray()
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as vm:
         try:
@@ -50,7 +50,7 @@ def boot(command, required, forbidden, final):
         if found < 0:
             raise RuntimeError(f"Missing ordered marker {marker!r}:\n{log.decode(errors='replace')}")
         cursor = found + len(marker)
-    if any(marker in log for marker in forbidden):
+    if any(marker in log for marker in forbidden) or any(log.count(marker) != 1 for marker in once):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
 
 
@@ -75,18 +75,21 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid)
     modules, = build.glob("build/grub2-*/build-x86_64-efi/grub-core")
     config, efi = work / "grub.cfg", work / "BOOTX64.EFI"
     original = (root / "tests/native-smb-ab-trial.cfg").read_text()
-    config.write_text(original.replace("@A@", a_uuid).replace("@B@", b_uuid)
-                      .replace("@STATE@", state_uuid))
+    template = original.replace("@A@", a_uuid).replace("@B@", b_uuid).replace("@STATE@", state_uuid)
 
     def tool(*args):
         subprocess.run(args, check=True, timeout=20, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
 
-    tool(host / "grub-script-check", config)
+    def install_config(panic_seconds):
+        config.write_text(template.replace("@PANIC@", str(panic_seconds)))
+        tool(host / "grub-script-check", config)
+        tool(host / "mcopy", "-o", "-i", esp, config, f"::EFI/BOOT/{config.name}")
+
     tool(host / "grub-mkimage", "-d", modules, "-O", "x86_64-efi", "-o", efi,
          "-p", "/EFI/BOOT", "boot", "linux", "fat", "part_gpt", "normal", "serial",
          "regexp", "ext2", "echo", "test", "loadenv")
-    for path in (config, efi):
-        tool(host / "mcopy", "-o", "-i", esp, path, f"::EFI/BOOT/{path.name}")
+    tool(host / "mcopy", "-o", "-i", esp, efi, f"::EFI/BOOT/{efi.name}")
+    install_config(0)
 
     command = [
         qemu, "-machine", "q35,accel=tcg", "-m", "256", "-nodefaults",
@@ -119,31 +122,48 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid)
     consumed = env.read_bytes()
     tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
     good_boot("unarmed")
-    tool(host / "grub-editenv", env, "set", "nasfloe_trial=1")
-    armed = env.read_bytes()
-    flag = b"nasfloe_trial=1\n"
-    if (len(armed) != 1024 or armed.count(flag) != 1
-            or consumed != armed.replace(flag, b"nasfloe_trial=0\n")):
-        raise RuntimeError("unexpected GRUB environment encoding")
-    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
-    with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-        offset = mm.find(armed)
-        if not esp_start <= offset <= esp_start + esp_length - len(armed) or mm.find(armed, offset + 1) != -1:
-            raise RuntimeError("no unique contiguous environment block inside the ESP")
-        expected = hashlib.sha256()
-        with memoryview(mm) as view:
-            expected.update(view[:offset])
-            expected.update(consumed)
-            expected.update(view[offset + len(armed):])
+    def arm():
+        tool(host / "grub-editenv", env, "set", "nasfloe_trial=1")
+        armed = env.read_bytes()
+        flag = b"nasfloe_trial=1\n"
+        if (len(armed) != 1024 or armed.count(flag) != 1
+                or consumed != armed.replace(flag, b"nasfloe_trial=0\n")):
+            raise RuntimeError("unexpected GRUB environment encoding")
+        tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+        with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            offset = mm.find(armed)
+            if not esp_start <= offset <= esp_start + esp_length - len(armed) or mm.find(armed, offset + 1) != -1:
+                raise RuntimeError("no unique contiguous environment block inside the ESP")
+            expected = hashlib.sha256()
+            with memoryview(mm) as view:
+                expected.update(view[:offset])
+                expected.update(consumed)
+                expected.update(view[offset + len(armed):])
+        return expected.hexdigest()
 
-    boot(command, (TRIAL, b, ro_root, b"Run /bin/false as init process", PANIC),
-         (PRIOR, a, LOGIN), PANIC)
-    observed = work / "after-env"
-    tool(host / "mcopy", "-i", esp, ENV_PATH, observed)
-    if observed.read_bytes() != consumed or digest(disk) != expected.hexdigest():
-        raise RuntimeError("trial must change only its single ESP flag byte")
+    def verify_consumed(expected):
+        observed = work / "after-env"
+        tool(host / "mcopy", "-o", "-i", esp, ENV_PATH, observed)
+        if observed.read_bytes() != consumed or digest(disk) != expected:
+            raise RuntimeError("trial must change only its single ESP flag byte")
+
+    failing_boot = (TRIAL, b, ro_root, b"Run /bin/false as init process", PANIC)
+    expected = arm()
+    boot(command, failing_boot, (PRIOR, a, LOGIN), PANIC)
+    verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_B_PANIC_OK esp_flag_bytes_changed=1", flush=True)
     good_boot("rollback")
     good_boot("repeat")
+
+    # No host reset or second QEMU process between the panic and A's login.
+    # Only the trial B kernel has a nonzero panic timer.
+    install_config(2)
+    expected = arm()
+    restartable = [argument for argument in command if argument != "-no-reboot"]
+    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state, LOGIN),
+         (), LOGIN, once=(TRIAL, PANIC, PRIOR))
+    verify_consumed(expected)
+    print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)
+    good_boot("after-auto-reboot")
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")
