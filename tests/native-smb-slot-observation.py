@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the read-only slot observer against temporary metadata fixtures."""
 
+import argparse
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,9 @@ def write(path, data):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shell", nargs="+", default=["sh"])
+    shell = parser.parse_args().shell
     # Redirect a copy to a disposable view of kernel metadata. There is
     # deliberately no path override in the shipped entry point.
     repo = Path(__file__).resolve().parents[1]
@@ -25,6 +29,8 @@ def main():
         disk = root / "sys/devices/virtual/block/mock"
         write(disk / "dev", "8:0")
         write(disk / "size", "1000")
+        diskseq = disk / "diskseq"
+        write(diskseq, "42")
         write(root / "proc/cmdline", "nasfloe_slot=A")
         write(root / "etc/nasfloe-image-slot", "A")
         mounts = (
@@ -43,7 +49,7 @@ def main():
             link.symlink_to(part)
 
         def check(label, visible):
-            status = subprocess.check_output(["sh", script], text=True, timeout=10).splitlines()
+            status = subprocess.check_output([*shell, script], text=True, timeout=10).splitlines()
             expected = ["inactive_slot_observation=B", "inactive_slot_capacity_bytes=102400"]
             if not visible:
                 expected = ["inactive_slot_observation=unverified"]
@@ -54,6 +60,13 @@ def main():
             print(f"{label}: OK")
 
         check("adjacent sibling extents", True)
+        diskseq.unlink()
+        check("missing disk sequence", False)
+        write(diskseq, "042")
+        check("noncanonical disk sequence", False)
+        write(diskseq, "18446744073709551615")
+        check("disk sequence reaches unsigned 64-bit range", True)
+        write(diskseq, "42")
         start = disk / "mock4/start"
         for value, label in (
             ("399", "one sector overlap on left"),
@@ -89,6 +102,9 @@ case "$2" in
     invalid) exit 1 ;;
     malformed) size=010 ;;
     race) printf '401\\n' > "{start}"; printf '601\\n' > "{disk / 'mock5/start'}"; size=102400 ;;
+    disk-replaced) printf '43\\n' > "{diskseq}"; size=102400 ;;
+    root-remounted) sed 's/^4 1 /40 1 /' "{mountinfo}" > "{mountinfo}.next"; mv "{mountinfo}.next" "{mountinfo}"; size=102400 ;;
+    state-remounted) sed 's/^5 4 /50 4 /' "{mountinfo}" > "{mountinfo}.next"; mv "{mountinfo}.next" "{mountinfo}"; size=102400 ;;
     *) size=$2 ;;
 esac
 printf 'candidate_bytes=verified\\nrelease=2\\nsize=%s\\nupdate_apply=unavailable\\n' "$size"
@@ -96,7 +112,7 @@ printf 'candidate_bytes=verified\\nrelease=2\\nsize=%s\\nupdate_apply=unavailabl
         verifier.chmod(0o755)
 
         def fit(label, size, code, result):
-            proc = subprocess.run(["sh", script, "--candidate", size, "sig", "payload"],
+            proc = subprocess.run([*shell, script, "--candidate", size, "sig", "payload"],
                                   capture_output=True, text=True, timeout=10)
             fields = proc.stdout.splitlines()
             if (proc.returncode != code or
@@ -110,6 +126,12 @@ printf 'candidate_bytes=verified\\nrelease=2\\nsize=%s\\nupdate_apply=unavailabl
         fit("one byte over capacity", "102401", 1, "too_large")
         fit("malformed verifier output", "malformed", 1, "unverified")
         fit("verifier rejects candidate", "invalid", 1, "unverified")
+        fit("disk sequence changes with identical extents", "disk-replaced", 1, "unverified")
+        write(diskseq, "42")
+        fit("root mount replaced with same device", "root-remounted", 1, "unverified")
+        write(mountinfo, mounts)
+        fit("state mount replaced with same device", "state-remounted", 1, "unverified")
+        write(mountinfo, mounts)
         fit("extent changes while verifying", "race", 1, "unverified")
         write(start, "400")
         write(mountinfo, mounts + "\n6 4 8:4 / /fixture ro - ext4 /dev/mock4 ro")

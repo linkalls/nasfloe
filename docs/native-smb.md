@@ -434,7 +434,8 @@ When both mounts match, the command can also report the observed inactive
 sibling and its capacity in bytes. It requires a unique, distinct partition
 at the expected index on the same kernel disk with the same capacity as the
 active slot, with no overlap with other kernel-reported partitions and no
-extent beyond the disk. It withholds an inactive slot mounted in the command's
+extent beyond the disk. The disk must expose a valid kernel disk sequence.
+It withholds an inactive slot mounted in the command's
 mount namespace or with visible block holders. These are snapshots, not
 exclusive access or a lock: they do not rule out use by another namespace,
 swap, or programs with open devices. They do not establish GPT integrity,
@@ -515,12 +516,16 @@ nasfloe-update-status --candidate /media/manifest /media/signature /media/slot.i
 ```
 
 This requires a matching read-only A/B layout and runs the installed verifier
-with its running-image policy. The observer compares the slot, device and
-extent observations before and after verification. It exits zero only for
+with its running-image policy. Before and after verification it compares
+the root and state mount IDs, and the observed inactive slot, device, disk
+sequence, and extent. A newly observed mount ID or disk sequence makes the
+comparison unverified even if device numbers and capacity are unchanged.
+It exits zero only for
 `candidate_fit=within_observed_capacity`; `too_large` or `unverified` exit 1.
 This compares sizes, not filesystem, firmware, boot compatibility or release
-approval. It does not lock the device, protect against all concurrent
-changes, consume a device-wide release floor or enable staging or writes.
+approval. Mount IDs can be recycled; these checks are not a device lock.
+They cannot protect against every concurrent change, consume a device-wide
+release floor, or enable staging or writes.
 The QEMU fixture checks a valid small candidate, a tampered payload and
 a valid signed candidate exceeding the slot by one byte.
 
