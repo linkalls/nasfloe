@@ -313,3 +313,18 @@ separate fault-injected copy B boots with the candidate marker and the
 same read-only state filesystem. This is not an in-OS updater:
 no installed-device writer, boot-health acknowledgement, promotion,
 state migration, or physical installation is provided.
+
+To also exercise one-shot rollback after a post-kernel B failure, use
+`--signed-stage --trial`. This installs a separate **test-only** GRUB
+configuration into a private copy of the staged disk. On that disk,
+GRUB reads its own ESP's environment block, consumes the trial before
+loading B, and checks that the consumed value reads back. Missing, invalid, or
+unarmed metadata selects A. The fixture injects failure after B's
+read-only ext4 root mounts, by starting a test init that exits. On
+the next cold boot, and again on a second cold boot, A reaches login
+with the same read-only state. The full disk checksum must differ
+from the armed test copy only at one flag byte within the ESP; the
+original staged image is unchanged. The harness deliberately cuts
+power on the panic: it does not test an automatic reboot watchdog,
+persistent health acknowledgement, promotion, or power loss during
+the flag write. Nothing here writes an installed system.

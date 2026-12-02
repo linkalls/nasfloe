@@ -146,7 +146,11 @@ def main():
     parser.add_argument("ovmf_vars", type=Path)
     parser.add_argument("--signed-stage", action="store_true",
                         help="also stage a signed update on a disposable host fixture")
+    parser.add_argument("--trial", action="store_true",
+                        help="also test native one-shot rollback after a signed B stage")
     cfg = parser.parse_args()
+    if cfg.trial and not cfg.signed_stage:
+        parser.error("--trial requires --signed-stage")
     root = Path(__file__).resolve().parent.parent
     build = cfg.build.resolve()
     with tempfile.TemporaryDirectory(prefix="nasfloe-ab-native-") as temp:
@@ -229,6 +233,9 @@ def main():
             releases = re.findall(r"^NASFLOE_NATIVE_TEST_RELEASE=([^\r\n]+)$", check.stdout, re.M)
             if releases != ([EXPECTED_NATIVE_UPDATE] if name == "staged_b" else []):
                 raise RuntimeError("unexpected native update marker")
+        if cfg.trial:
+            from native_smb_ab_trial import exercise_trial
+            exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars, state_uuid)
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 

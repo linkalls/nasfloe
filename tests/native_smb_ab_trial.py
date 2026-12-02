@@ -1,0 +1,149 @@
+"""Native signed-stage rollback test; never opens a device or production disk."""
+import hashlib
+import mmap
+import os
+import selectors
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from fixture_gpt import inspect_native_ab
+
+PANIC = b"Kernel panic - not syncing: Attempted to kill init!"
+LOGIN = b"nasfloe login:"
+PRIOR = b"NASFLOE_NATIVE_TRIAL_PRIOR"
+TRIAL = b"NASFLOE_NATIVE_TRIAL_CONSUMED"
+ENV_PATH = "::EFI/BOOT/grubenv"
+
+
+def digest(path):
+    with path.open("rb") as raw:
+        return hashlib.file_digest(raw, "sha256").hexdigest()
+
+
+def boot(command, required, forbidden, final):
+    log = bytearray()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as vm:
+        try:
+            deadline = time.monotonic() + 65
+            with selectors.DefaultSelector() as selector:
+                selector.register(vm.stdout, selectors.EVENT_READ)
+                while time.monotonic() < deadline and len(log) < 4 * 1024**2:
+                    if not selector.select(timeout=1):
+                        continue
+                    chunk = os.read(vm.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    log.extend(chunk)
+                    if final in log:
+                        break
+        finally:
+            if vm.poll() is None:
+                # Cut power after the observed failure or successful login.
+                vm.kill()
+            vm.wait(timeout=5)
+
+    cursor = 0
+    for marker in required:
+        found = log.find(marker, cursor)
+        if found < 0:
+            raise RuntimeError(f"Missing ordered marker {marker!r}:\n{log.decode(errors='replace')}")
+        cursor = found + len(marker)
+    if any(marker in log for marker in forbidden):
+        raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
+
+
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid):
+    # The harness constructs and owns every writable input.
+    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
+    if qemu is None:
+        raise RuntimeError("QEMU executable unavailable")
+    if any("," in str(p) for p in (stage, ovmf_code, ovmf_vars)):
+        raise ValueError("QEMU path arguments cannot contain commas")
+    work = stage / "trial"
+    work.mkdir()
+    disk, variables = work / "disk.img", work / "vars.fd"
+    shutil.copyfile(source, disk)
+    shutil.copyfile(ovmf_vars, variables)
+    baseline = digest(source)
+    _, parts = inspect_native_ab(disk)
+    esp_start, esp_length, _, _ = parts[0]
+    a_uuid, b_uuid = (str(parts[i][2]) for i in (1, 3))
+    esp = f"{disk}@@{esp_start}"
+    host = build / "host/bin"
+    modules, = build.glob("build/grub2-*/build-x86_64-efi/grub-core")
+    config, efi = work / "grub.cfg", work / "BOOTX64.EFI"
+    original = (root / "tests/native-smb-ab-trial.cfg").read_text()
+    config.write_text(original.replace("@A@", a_uuid).replace("@B@", b_uuid)
+                      .replace("@STATE@", state_uuid))
+
+    def tool(*args):
+        subprocess.run(args, check=True, timeout=20, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
+
+    tool(host / "grub-script-check", config)
+    tool(host / "grub-mkimage", "-d", modules, "-O", "x86_64-efi", "-o", efi,
+         "-p", "/EFI/BOOT", "boot", "linux", "fat", "part_gpt", "normal", "serial",
+         "regexp", "ext2", "echo", "test", "loadenv")
+    for path in (config, efi):
+        tool(host / "mcopy", "-o", "-i", esp, path, f"::EFI/BOOT/{path.name}")
+
+    command = [
+        qemu, "-machine", "q35,accel=tcg", "-m", "256", "-nodefaults",
+        "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
+        "-no-reboot", "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
+        "-device", "ich9-ahci,id=sata",
+        "-drive", f"if=none,id=system,format=raw,cache=writethrough,file={disk}",
+        "-device", "ide-hd,drive=system,bus=sata.0,bootindex=1",
+    ]
+    a = f"nasfloe_slot=A root=PARTUUID={a_uuid}".encode()
+    b = f"nasfloe_slot=B root=PARTUUID={b_uuid}".encode()
+    ro_root = b"Mounted root (ext4 filesystem) readonly"
+    same_state = f"NASFLOE_NATIVE_STATE_UUID={state_uuid}".encode()
+
+    def good_boot(label):
+        before = digest(disk)
+        boot(command, (PRIOR, a, ro_root, same_state, LOGIN), (TRIAL, b, PANIC), LOGIN)
+        if digest(disk) != before:
+            raise RuntimeError(f"{label} changed the disk")
+        print(f"NASFLOE_NATIVE_TRIAL_A_OK {label}", flush=True)
+
+    good_boot("missing")
+    env = work / "grubenv"
+    tool(host / "grub-editenv", env, "create")
+    tool(host / "grub-editenv", env, "set", "nasfloe_trial=invalid")
+    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+    good_boot("invalid")
+    tool(host / "grub-editenv", env, "set", "nasfloe_trial=0")
+    consumed = env.read_bytes()
+    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+    good_boot("unarmed")
+    tool(host / "grub-editenv", env, "set", "nasfloe_trial=1")
+    armed = env.read_bytes()
+    flag = b"nasfloe_trial=1\n"
+    if (len(armed) != 1024 or armed.count(flag) != 1
+            or consumed != armed.replace(flag, b"nasfloe_trial=0\n")):
+        raise RuntimeError("unexpected GRUB environment encoding")
+    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+    with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        offset = mm.find(armed)
+        if not esp_start <= offset <= esp_start + esp_length - len(armed) or mm.find(armed, offset + 1) != -1:
+            raise RuntimeError("no unique contiguous environment block inside the ESP")
+        expected = hashlib.sha256()
+        with memoryview(mm) as view:
+            expected.update(view[:offset])
+            expected.update(consumed)
+            expected.update(view[offset + len(armed):])
+
+    boot(command, (TRIAL, b, ro_root, b"Run /bin/false as init process", PANIC),
+         (PRIOR, a, LOGIN), PANIC)
+    observed = work / "after-env"
+    tool(host / "mcopy", "-i", esp, ENV_PATH, observed)
+    if observed.read_bytes() != consumed or digest(disk) != expected.hexdigest():
+        raise RuntimeError("trial must change only its single ESP flag byte")
+    print("NASFLOE_NATIVE_TRIAL_B_PANIC_OK esp_flag_bytes_changed=1", flush=True)
+    good_boot("rollback")
+    good_boot("repeat")
+    if digest(source) != baseline:
+        raise RuntimeError("rollback test changed the staged input")
