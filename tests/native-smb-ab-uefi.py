@@ -34,7 +34,8 @@ def sha256_ranges(path, start, length):
     return path.stat().st_size, digest.hexdigest()
 
 
-def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None, *, verify_policy=None, confirmation=None):
+def exercise_signed_stage(root, stage, source, expected, debugfs, ovmf_code, ovmf_vars,
+                          guest_uuid=None, *, verify_policy=None, confirmation=None):
     # Host test only: its only writable disk is a regular file constructed in
     # our private temp directory. Never take a target path from guest input.
     sys.path.insert(0, str(root / "tools"))
@@ -118,6 +119,47 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=Non
         else:
             raise RuntimeError(f"{label} was accepted")
     del tampered
+
+    # Make the old B tail distinguishable from the candidate even when both
+    # ext4 images end in zero padding. Simulate interruption after a durable
+    # first-half write, before touching any boot selection or shared state.
+    cutoff = length // 2
+    with target.open("r+b") as out:
+        out.seek(start + length - 1)
+        if out.write(bytes([clean[-1] ^ 1])) != 1:
+            raise RuntimeError("short old-slot sentinel write")
+        out.seek(start)
+        if out.write(clean[:cutoff]) != cutoff:
+            raise RuntimeError("short partial staging write")
+        out.flush()
+        os.fsync(out.fileno())
+        out.seek(start)
+        partial = out.read(length)
+    if (len(partial) != length or partial[:cutoff] != clean[:cutoff]
+            or partial[-1] == clean[-1]
+            or sha256_ranges(target, start, length) != outside):
+        raise RuntimeError("partial staging fixture failed readback or isolation")
+    try:
+        verify_contents(io.BytesIO(partial), length, digest)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("partial slot passed the signed payload check")
+    del partial
+    check = subprocess.run(
+        [sys.executable, root / "tests/native-smb-stock-uefi.py", target,
+         "--ovmf-code", ovmf_code, "--ovmf-vars", ovmf_vars, "--bus", "virtio",
+         "--observer", "--state-check", "mounted", "--slot", "A",
+         "--partuuid", str(parts[1][2])],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90,
+    )
+    print(check.stdout, end="", flush=True)
+    check.check_returncode()
+    # The stock runner also checks the entire guest disk is unchanged.
+    if sha256_ranges(target, start, length) != outside:
+        raise RuntimeError("partial-stage boot changed bytes outside B")
+    print(f"NASFLOE_NATIVE_PARTIAL_STAGE_RECOVERY_OK bytes={cutoff} slot=A", flush=True)
+
     stage_candidate(clean, signature, board, "1")
     with target.open("rb") as stream:
         stream.seek(start)
@@ -309,6 +351,7 @@ def main():
             state_uuid = str(uuid.UUID(bytes=source.read(16)))
         if cfg.signed_stage:
             staged = exercise_signed_stage(root, stage, image, expected, debugfs,
+                                           cfg.ovmf_code, cfg.ovmf_vars,
                                            state_uuid if cfg.guest_ready else None, verify_policy=verify_policy, confirmation=confirmation)
             # First boot is stock A without any bootloader change. Then use a
             # separate copy with A's primary superblock blanked to exercise

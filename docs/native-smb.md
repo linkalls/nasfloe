@@ -306,8 +306,12 @@ To exercise signed staging on a disposable host-side image, append
 host preflight format and a freshly generated Ed25519 test key. It
 rejects tampered data, a different signer, a different board, and a
 non-increasing release, comparing the full disk hash after each
-rejection. It then stages the 80 MiB candidate into B only and reads
-it back. Hashes of all bytes outside B must match, including A, the
+rejection. It also stops a test write halfway through B, before arming
+a trial. The partial slot fails the signed payload check and the VM
+cold-boots the unchanged A through OVMF. The boot leaves the whole disk
+unchanged, including the ESP and shared state. This simulates an interrupted
+write, not physical power loss. The test then stages the full 80 MiB
+candidate into B only and reads it back. Hashes of all bytes outside B must match, including A, the
 state partition, and the ESP. A still boots as the default; on a
 separate fault-injected copy B boots with the candidate marker and the
 same read-only state filesystem. This is not an in-OS updater:
