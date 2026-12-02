@@ -22,5 +22,8 @@ actual_state=$(readlink -f "/sys/dev/block/$state_dev")
 [ "$(cat "$actual_state/partition")" = 3 ]
 printf 'NASFLOE_NATIVE_STATE_UUID=%s\n' "$(blkid "/dev/${actual_state##*/}" | awk '
     {for(i=2;i<=NF;i++) if($i ~ /^UUID=/) {gsub(/"/,"",$i); print substr($i,6)}}')"
+if [ -f /etc/nasfloe-native-test-release ]; then
+    printf 'NASFLOE_NATIVE_TEST_RELEASE=%s\n' "$(cat /etc/nasfloe-native-test-release)"
+fi
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

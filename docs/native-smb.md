@@ -298,6 +298,18 @@ decoy disk attached. It checks
 both GPT copies, individual partition hashes across the injected
 failure, and whole-disk hashes before and after boot. This proves
 pre-kernel loader fallback only. A kernel that loads but fails later,
-or a damaged ESP, still needs recovery. There is no signed update,
-boot-health acknowledgement, promotion, state migration, or
-physical installation in this fixture.
+or a damaged ESP, still needs recovery.
+
+To exercise signed staging on a disposable host-side image, append
+`--signed-stage` to the Python command above (requires Python
+`cryptography`). The test verifies the exact bytes in memory using the
+host preflight format and a freshly generated Ed25519 test key. It
+rejects tampered data, a different signer, a different board, and a
+non-increasing release, comparing the full disk hash after each
+rejection. It then stages the 80 MiB candidate into B only and reads
+it back. Hashes of all bytes outside B must match, including A, the
+state partition, and the ESP. A still boots as the default; on a
+separate fault-injected copy B boots with the candidate marker and the
+same read-only state filesystem. This is not an in-OS updater:
+no installed-device writer, boot-health acknowledgement, promotion,
+state migration, or physical installation is provided.

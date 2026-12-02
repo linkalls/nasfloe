@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise native ext4 slot fallback through normal QEMU/OVMF disk boot."""
 import argparse
+import hashlib
+import io
 import os
 import re
 import shutil
@@ -11,6 +13,112 @@ import uuid
 from pathlib import Path
 
 from fixture_gpt import inspect_native_ab
+
+EXPECTED_NATIVE_UPDATE = "native-update-test-release-2"
+
+
+def sha256_ranges(path, start, length):
+    """Hash the complete fixture except the selected slot extent."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        remaining = start
+        while remaining:
+            data = stream.read(min(remaining, 1024**2))
+            if not data:
+                raise RuntimeError("truncated fixture prefix")
+            digest.update(data)
+            remaining -= len(data)
+        stream.seek(start + length)
+        for data in iter(lambda: stream.read(1024**2), b""):
+            digest.update(data)
+    return path.stat().st_size, digest.hexdigest()
+
+
+def exercise_signed_stage(root, stage, source, expected, debugfs):
+    # Host test only: its only writable disk is a regular file constructed in
+    # our private temp directory. Never take a target path from guest input.
+    sys.path.insert(0, str(root / "tools"))
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from update_preflight import verify_contents, verify_manifest
+
+    disk_id, parts = expected
+    start, length, _, _ = parts[3]
+    candidate = stage / "candidate.ext4"
+    with source.open("rb") as raw:
+        raw.seek(start)
+        candidate.write_bytes(raw.read(length))
+    marker = stage / "update-marker"
+    marker.write_text(EXPECTED_NATIVE_UPDATE + "\n")
+    subprocess.run([debugfs, "-w", "-R",
+                    f"write {marker} /etc/nasfloe-native-test-release", candidate],
+                   check=True, timeout=20)
+    observed = subprocess.check_output([debugfs, "-R", "cat /etc/nasfloe-native-test-release",
+                                        candidate], text=True, timeout=20)
+    if observed.strip() != EXPECTED_NATIVE_UPDATE:
+        raise RuntimeError("candidate marker was not installed")
+    e2fsck = debugfs.with_name("e2fsck")
+    subprocess.run([e2fsck, "-fn", candidate], check=True, timeout=20)
+
+    clean = candidate.read_bytes()
+    if len(clean) != length:
+        raise RuntimeError("candidate does not fill exactly one native slot")
+    board = "nasfloe-native-x86_64"
+    digest = hashlib.sha256(clean).hexdigest()
+    manifest = f"nasfloe-update-v1\nboard={board}\nrelease=2\nsize={length}\nsha256={digest}\n".encode()
+    signer = Ed25519PrivateKey.generate()
+    signature = signer.sign(manifest)
+    key = signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    target = stage / "signed-inactive-b.img"
+    shutil.copyfile(source, target)
+    with target.open("rb") as raw:
+        before = hashlib.file_digest(raw, "sha256").hexdigest()
+    outside = sha256_ranges(target, start, length)
+
+    def stage_candidate(data, sig, local_board, current):
+        size, expected_digest = verify_manifest(manifest, sig, key, local_board, current)
+        if size != length:
+            raise ValueError("slot size mismatch")
+        # Immutable bytes, not a path reopened after verification.
+        verify_contents(io.BytesIO(data), size, expected_digest)
+        with target.open("r+b") as out:
+            out.seek(start)
+            if out.write(data) != length:
+                raise RuntimeError("short staging write")
+            out.flush()
+            os.fsync(out.fileno())
+
+    tampered = bytes([clean[0] ^ 1]) + clean[1:]
+    for label, args in (
+        ("tampered", (tampered, signature, board, "1")),
+        ("untrusted-signer", (clean, Ed25519PrivateKey.generate().sign(manifest), board, "1")),
+        ("wrong-board", (clean, signature, "other-board", "1")),
+        ("replay", (clean, signature, board, "2")),
+    ):
+        try:
+            stage_candidate(*args)
+        except ValueError:
+            with target.open("rb") as raw:
+                unchanged = hashlib.file_digest(raw, "sha256").hexdigest()
+            if unchanged != before:
+                raise RuntimeError(f"{label} changed the fixture")
+            print(f"NASFLOE_NATIVE_UPDATE_REJECTED {label}", flush=True)
+        else:
+            raise RuntimeError(f"{label} was accepted")
+    del tampered
+    stage_candidate(clean, signature, board, "1")
+    with target.open("rb") as stream:
+        stream.seek(start)
+        actual = stream.read(length)
+    actual_id, actual_parts = inspect_native_ab(target)
+    if (actual_id != disk_id or actual_parts[:3] != parts[:3]
+            or actual_parts[3] != (*parts[3][:3], bytes.fromhex(digest))
+            or hashlib.sha256(actual).hexdigest() != digest):
+        raise RuntimeError("staged slot failed readback")
+    if sha256_ranges(target, start, length) != outside:
+        raise RuntimeError("staging changed bytes outside B")
+    print(f"NASFLOE_NATIVE_UPDATE_STAGE_OK bytes={length} sha256={digest}", flush=True)
+    return target
 
 
 def blank_slot(target, expected, indexes):
@@ -36,6 +144,8 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("ovmf_code", type=Path)
     parser.add_argument("ovmf_vars", type=Path)
+    parser.add_argument("--signed-stage", action="store_true",
+                        help="also stage a signed update on a disposable host fixture")
     cfg = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     build = cfg.build.resolve()
@@ -64,18 +174,29 @@ def main():
         parts = expected[1]
         if tuple(p[1] for p in parts) != tuple(x * 1024 * 1024 for x in (64, 80, 16, 80)):
             raise RuntimeError("unexpected A/B fixture geometry")
-        cases = (
+        cases = [
             ("A", image, "virtio", ["--observer", "--state-check", "mounted", "--slot", "A", "--partuuid", str(parts[1][2])]),
             ("B", stage / "only-b.img", "sata", ["--observer", "--state-check", "mounted", "--slot", "B", "--partuuid", str(parts[3][2])]),
             ("bad_slot", stage / "bad-slot.img", "sata", ["--observer", "--state-check", "slot-mismatch"]),
             ("none", stage / "neither.img", "virtio", ["--no-boot", "--state-decoy", str(image)]),
-        )
+        ]
+        if cfg.signed_stage:
+            staged = exercise_signed_stage(root, stage, image, expected, debugfs)
+            # First boot is stock A without any bootloader change. Then use a
+            # separate copy with A's primary superblock blanked to exercise
+            # the already-tested loader fallback, not an updater promotion.
+            cases += [
+                ("staged_a", staged, "virtio",
+                 ["--observer", "--state-check", "mounted", "--slot", "A", "--partuuid", str(parts[1][2])]),
+                ("staged_b", stage / "staged-fallback.img", "sata",
+                 ["--observer", "--state-check", "mounted", "--slot", "B", "--partuuid", str(parts[3][2])]),
+            ]
         with image.open("rb") as source:
             source.seek(parts[2][0] + 1024 + 0x68)
             state_uuid = str(uuid.UUID(bytes=source.read(16)))
         for name, target, bus, options in cases:
-            if name != "A":
-                shutil.copyfile(image, target)
+            if name not in ("A", "staged_a"):
+                shutil.copyfile(staged if name == "staged_b" else image, target)
                 if name == "bad_slot":
                     mcopy = build / "host/bin/mcopy"
                     env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
@@ -92,7 +213,8 @@ def main():
                     if disk_id != expected[0] or actual[1:] != parts[1:] or actual[0][:3] != parts[0][:3]:
                         raise RuntimeError("bad slot case changed non-ESP data")
                 else:
-                    blank_slot(target, expected, (1,) if name == "B" else (1, 3))
+                    blank_slot(target, inspect_native_ab(staged) if name == "staged_b" else expected,
+                               (1,) if name in ("B", "staged_b") else (1, 3))
             check = subprocess.run(
                 [sys.executable, root / "tests/native-smb-stock-uefi.py", target,
                  "--ovmf-code", cfg.ovmf_code, "--ovmf-vars", cfg.ovmf_vars,
@@ -100,10 +222,13 @@ def main():
             )
             print(check.stdout, end="", flush=True)
             check.check_returncode()
-            if name in ("A", "B"):
+            if name in ("A", "B", "staged_a", "staged_b"):
                 observed = re.findall(r"^NASFLOE_NATIVE_STATE_UUID=([0-9a-f-]{36})$", check.stdout, re.M)
                 if observed != [state_uuid]:
                     raise RuntimeError("A/B did not mount the same state filesystem")
+            releases = re.findall(r"^NASFLOE_NATIVE_TEST_RELEASE=([^\r\n]+)$", check.stdout, re.M)
+            if releases != ([EXPECTED_NATIVE_UPDATE] if name == "staged_b" else []):
+                raise RuntimeError("unexpected native update marker")
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 
