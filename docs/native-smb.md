@@ -437,3 +437,31 @@ To exercise the installed command in normal OVMF A and B boots, add
 `--candidate-verify` to the native A/B harness. It uses ephemeral signing
 keys and a small streaming test payload, and rejects modified, replayed and
 wrong-board candidates, malformed signed fields and nonregular input.
+
+A deliberately provisioned development image can use the installed policy
+instead of passing a public key and release counter at each invocation:
+
+```sh
+nasfloe-update-verify --installed /media/manifest /media/signature /media/slot.img
+```
+
+An image builder can opt in by packaging a root-owned
+`/etc/nasfloe-update-policy` without group or other write permission. Use
+these exact ASCII lines and a final LF, replacing the example fields with
+the *running image's* canonical release counter and its trusted public key:
+
+```text
+nasfloe-native-policy-v1
+release=1
+public_key=<64 lowercase hexadecimal characters>
+```
+
+No policy or key is provisioned by the default build. The installed mode
+requires a read-only ext4 root and rejects missing files, symlinks and
+other mounts, including a separate bind mount of the same policy file.
+It never falls back to a key or release picked by the candidate. The
+explicit-key command remains available for offline development checks.
+This relies on the integrity of the running image and its mount namespace.
+It does not implement secure boot, a device-wide rollback counter, key
+rotation, or write authorization. After falling back to an older slot, the
+counter in that older running image is still its own release counter.

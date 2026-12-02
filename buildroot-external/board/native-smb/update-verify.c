@@ -1,15 +1,19 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Offline inspection only; deliberately has no installer or persistent policy. */
+/* Offline inspection only; deliberately has no installer or mutable policy. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/magic.h>
 #include <nettle/eddsa.h>
 #include <nettle/sha2.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static void reject(const char *reason)
@@ -20,18 +24,24 @@ static void reject(const char *reason)
 
 /* Inspect a pinned inode before opening it for I/O. In particular, do not
  * open a caller-supplied block device, symlink, or FIFO for reading. */
-static int regular(const char *name, uint64_t *size)
+static int regular_fd(int path, uint64_t *size, int root_owned)
 {
-    int path = open(name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
     if (path < 0 || fstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size < 0)
         reject("expected regular file");
+    if (root_owned && (st.st_uid != 0 || st.st_mode & (S_IWGRP | S_IWOTH)))
+        reject("insecure installed policy permissions");
     char proc[64];
     snprintf(proc, sizeof(proc), "/proc/self/fd/%d", path);
     int fd = open(proc, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0 || close(path)) reject("cannot read input");
     *size = (uint64_t)st.st_size;
     return fd;
+}
+
+static int regular(const char *name, uint64_t *size)
+{
+    return regular_fd(open(name, O_PATH | O_NOFOLLOW | O_CLOEXEC), size, 0);
 }
 
 static ssize_t read_retry(int fd, void *buf, size_t length)
@@ -89,6 +99,75 @@ static uint64_t decimal(const char **p, const char *end)
     return out;
 }
 
+static uint8_t key_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (uint8_t)(c - '0');
+    if (c >= 'a' && c <= 'f') return (uint8_t)(c - 'a' + 10);
+    reject("invalid installed key encoding");
+    return 0;
+}
+
+static uint64_t mount_id(int fd)
+{
+    if (fd < 0) reject("installed policy absent or not part of the root mount");
+    char name[64], line[128];
+    snprintf(name, sizeof(name), "/proc/self/fdinfo/%d", fd);
+    FILE *stream = fopen(name, "re");
+    struct statfs fs;
+    if (!stream || fstatfs(fileno(stream), &fs) || fs.f_type != PROC_SUPER_MAGIC)
+        reject("cannot observe installed policy mount");
+    while (fgets(line, sizeof(line), stream)) {
+        uint64_t id;
+        char extra;
+        if (sscanf(line, "mnt_id: %" SCNu64 "%c", &id, &extra) == 2 && extra == '\n' && id) {
+            if (fclose(stream)) reject("cannot observe installed policy mount");
+            return id;
+        }
+    }
+    reject("cannot observe installed policy mount");
+    return 0;
+}
+
+/* The running image is the trust boundary, not writable persistent state.
+ * Resolve each component on a pinned descriptor, and reject bind mounts
+ * and other filesystems even if they show the same device number. */
+static uint64_t installed_policy(uint8_t key[ED25519_KEY_SIZE])
+{
+    int root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    struct statfs fs;
+    struct statvfs flags;
+    if (root < 0 || fstatfs(root, &fs) || fs.f_type != EXT4_SUPER_MAGIC ||
+        fstatvfs(root, &flags) || !(flags.f_flag & ST_RDONLY))
+        reject("installed policy requires a read-only ext4 root");
+    const int dir_flags = O_PATH | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY;
+    int etc = openat(root, "etc", dir_flags);
+    uint64_t id = mount_id(root);
+    if (mount_id(etc) != id) reject("installed policy absent or not part of the root mount");
+    int path = openat(etc, "nasfloe-update-policy", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (mount_id(path) != id || close(etc) || close(root))
+        reject("installed policy absent or not part of the root mount");
+    char policy[128];
+    uint64_t size;
+    int fd = regular_fd(path, &size, 1);
+    if (size > sizeof(policy)) reject("installed policy too large");
+    read_exact(fd, policy, (size_t)size);
+    end_file(fd);
+    const char *p = policy, *end = policy + size;
+    static const char header[] = "nasfloe-native-policy-v1\nrelease=";
+    static const char keyfield[] = "\npublic_key=";
+    if ((size_t)(end-p) < sizeof(header)-1 || memcmp(p, header, sizeof(header)-1))
+        reject("invalid installed policy");
+    p += sizeof(header)-1;
+    uint64_t current = decimal(&p, end);
+    if (end-p != (ptrdiff_t)(sizeof(keyfield)-1+2*ED25519_KEY_SIZE+1) ||
+        memcmp(p, keyfield, sizeof(keyfield)-1) || end[-1] != '\n')
+        reject("invalid installed policy");
+    p += sizeof(keyfield)-1;
+    for (size_t i = 0; i < ED25519_KEY_SIZE; ++i)
+        key[i] = (uint8_t)(16*key_nibble(p[2*i]) + key_nibble(p[2*i+1]));
+    return current;
+}
+
 static void check_image(const char *name, uint64_t expected, const char *hex)
 {
     uint64_t actual;
@@ -114,24 +193,34 @@ static void check_image(const char *name, uint64_t expected, const char *hex)
 
 int main(int argc, char **argv)
 {
-    if (argc != 6 || argv[1][0] == '-') {
-        fputs("usage: nasfloe-update-verify LOCAL_PUBLIC_KEY CURRENT_RELEASE MANIFEST SIGNATURE PAYLOAD\n", stderr);
+    int installed = argc == 5 && !strcmp(argv[1], "--installed");
+    if (!(installed || (argc == 6 && argv[1][0] != '-'))) {
+        fputs("usage: nasfloe-update-verify --installed MANIFEST SIGNATURE PAYLOAD\n"
+              "   or: nasfloe-update-verify LOCAL_PUBLIC_KEY CURRENT_RELEASE MANIFEST SIGNATURE PAYLOAD\n",
+              stderr);
         return 2;
     }
-    const char *local = argv[2], *end = local + strlen(local);
-    uint64_t current = decimal(&local, end);
-    if (local != end) reject("invalid current release");
-    char manifest[512];
+    uint64_t current;
     uint8_t key[ED25519_KEY_SIZE], signature[ED25519_SIGNATURE_SIZE];
-    if (bounded(argv[1], key, sizeof(key)) != sizeof(key) ||
-        bounded(argv[4], signature, sizeof(signature)) != sizeof(signature))
+    if (installed) {
+        current = installed_policy(key);
+    } else {
+        const char *local = argv[2], *end = local + strlen(local);
+        current = decimal(&local, end);
+        if (local != end) reject("invalid current release");
+        if (bounded(argv[1], key, sizeof(key)) != sizeof(key))
+            reject("invalid key or signature length");
+    }
+    char **candidate = argv + (installed ? 2 : 3);
+    char manifest[512];
+    if (bounded(candidate[1], signature, sizeof(signature)) != sizeof(signature))
         reject("invalid key or signature length");
-    size_t len = bounded(argv[3], manifest, sizeof(manifest));
+    size_t len = bounded(candidate[0], manifest, sizeof(manifest));
     if (!ed25519_sha512_verify(key, len, (const uint8_t *)manifest, signature))
         reject("invalid signature");
 
     const char *p = manifest;
-    end = manifest + len;
+    const char *end = manifest + len;
     literal(&p, end, "nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=");
     uint64_t release = decimal(&p, end);
     if (release <= current) reject("release must increase");
@@ -143,7 +232,7 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < 64; ++i)
         if (!memchr("0123456789abcdef", (unsigned char)p[i], 16))
             reject("invalid digest field");
-    check_image(argv[5], size, p);
+    check_image(candidate[2], size, p);
     printf("candidate_bytes=verified\nrelease=%" PRIu64
            "\nsize=%" PRIu64 "\nupdate_apply=unavailable\n", release, size);
     return 0;

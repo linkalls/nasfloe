@@ -19,6 +19,16 @@ reject() {
         exit 1
     }
 }
+[ "$("$verify" --installed manifest signature payload)" = "$good" ]
+reject 'release must increase' --installed stale stale.sig payload
+reject 'payload digest mismatch' --installed manifest signature changed-payload
+# Bind-mount the same policy inode at the same name. Device, owner, mode
+# and bytes still match; only the kernel mount ID distinguishes it.
+policy=/etc/nasfloe-update-policy
+mount --bind "$policy" "$policy"
+reject 'installed policy absent or not part of the root mount' --installed manifest signature payload
+umount "$policy"
+[ "$("$verify" --installed manifest signature payload)" = "$good" ]
 reject 'invalid signature' other-key 1 manifest signature payload
 reject 'invalid signature' key 1 changed-manifest signature payload
 reject 'payload digest mismatch' key 1 manifest signature changed-payload

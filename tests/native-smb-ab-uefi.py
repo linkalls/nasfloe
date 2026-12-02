@@ -140,7 +140,10 @@ def install_verify_fixtures(root, stage, fs, debugfs):
              "changed-manifest": manifest.replace(b"release=2", b"release=3"),
              "changed-payload": b"x" + payload[1:], "short-payload": payload[:-1],
              "run.sh": (root / "tests/native-smb-update-verify.sh").read_bytes()}
-    for name, content in (("wrong-board", manifest.replace(b"native", b"other")),
+    files["installed-policy"] = (b"nasfloe-native-policy-v1\nrelease=1\npublic_key="
+                                 + files["key"].hex().encode() + b"\n")
+    for name, content in (("stale", manifest.replace(b"release=2", b"release=1")),
+                          ("wrong-board", manifest.replace(b"native", b"other")),
                           ("padded", manifest.replace(b"release=2", b"release=02")),
                           ("nul-digest", manifest.replace(digest, b"\0" + digest[1:]))):
         files[name], files[name + ".sig"] = content, signer.sign(content)
@@ -153,7 +156,8 @@ def install_verify_fixtures(root, stage, fs, debugfs):
     for name, content in files.items():
         source = stage / f"verify-{name}"
         source.write_bytes(content)
-        target = f"{directory}/{name}"
+        target = ("/etc/nasfloe-update-policy" if name == "installed-policy"
+                  else f"{directory}/{name}")
         write(f"write {source} {target}")
         if subprocess.check_output([debugfs, "-R", f"cat {target}", fs], timeout=20) != content:
             raise RuntimeError(f"candidate test fixture did not round-trip: {name}")
