@@ -3,6 +3,17 @@
 case "${1-}" in start) ;; *) exit 0 ;; esac
 set -eu
 trap 'echo NASFLOE_NATIVE_AB_FAILED' EXIT
+# Exercise the shipped entry point; no observer substitutes for the binary.
+status=$(nasfloe-update-status)
+printf '%s\n' "$status"
+invalid=0
+nasfloe-update-status --apply >/dev/null 2>&1 || invalid=$?
+[ "$invalid" = 2 ]
+if printf '%s\n' "$status" | grep -qx 'reason=state_mount_mismatch'; then
+    ! grep -q ' /run/nasfloe-state ' /proc/mounts || exit 1
+    trap - EXIT
+    exit 0
+fi
 slot=$(cat /etc/nasfloe-image-slot)
 case "$slot" in A) part=2 ;; B) part=4 ;; *) exit 1 ;; esac
 if ! grep -Eq "(^| )nasfloe_slot=$slot( |$)" /proc/cmdline; then

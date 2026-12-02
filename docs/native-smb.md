@@ -400,3 +400,15 @@ event in the same VM process, then A login. Only the consumed ESP flag
 may change. A subsequent cold boot must leave all disk bytes unchanged.
 This models a stall after the watchdog is armed, not earlier boot hangs
 or physical watchdog hardware. Stock Nasfloe does not arm this watchdog.
+
+### Read-only update status
+
+The native SMB build includes `nasfloe-update-status`. It reports the observed
+A/B slot only when the boot argument, mounted read-only ext4 root partition and
+image marker agree. It reports `state=sibling_readonly` only for a read-only
+ext4 state mount on partition 3 of that same disk. These are observations, not
+verification of firmware, a signed update, or permission to write. On a
+single-slot boot or an inconsistent mount the corresponding result is unknown
+or unverified. `update_apply=unavailable` is unconditional. This command
+takes no arguments, never stages or applies updates, and reads no settings
+from the state filesystem.

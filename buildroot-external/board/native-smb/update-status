@@ -1,0 +1,33 @@
+#!/bin/sh
+# Read-only observation of this boot, not permission to stage an update.
+set -eu
+[ "$#" -eq 0 ] || { echo 'Usage: nasfloe-update-status' >&2; exit 2; }
+report() {
+    printf 'update_apply=unavailable\nactive_slot=%s\nstate=%s\nreason=%s\n' "$1" "$2" "$3"
+}
+# Accept exactly one explicit A/B argument; older single-slot images have no slot.
+slot=$(awk '
+    {for(i=1;i<=NF;i++) if($i ~ /^nasfloe_slot=/) {n++; v=substr($i,14)}}
+    END {if(n!=1 || (v!="A" && v!="B")) exit 1; print v}
+' /proc/cmdline) || { report unknown unverified no_unique_ab_boot_argument; exit 0; }
+part=2
+[ "$slot" = A ] || part=4
+# Both the mount and ext4 superblock must be readonly. Do not accept a subdirectory bind.
+mounted_dev() {
+    awk -v p="$1" '
+        $5==p {n++; d=$3; if($4=="/" && $6 ~ /^ro(,|$)/)
+            for(i=7;i+3<=NF;i++) if($i=="-" && $(i+1)=="ext4" && $(i+3) ~ /^ro(,|$)/) ok=1}
+        END {if(n!=1 || !ok || d !~ /^[0-9]+:[0-9]+$/) exit 1; print d}
+    ' /proc/self/mountinfo
+}
+root_dev=$(mounted_dev /) &&
+root=$(readlink -f "/sys/dev/block/$root_dev") &&
+[ "$(cat "$root/partition" 2>/dev/null)" = "$part" ] &&
+[ "$(cat /etc/nasfloe-image-slot 2>/dev/null)" = "$slot" ] ||
+    { report unknown unverified active_root_mismatch; exit 0; }
+state_dev=$(mounted_dev /run/nasfloe-state) &&
+state=$(readlink -f "/sys/dev/block/$state_dev") &&
+[ "${state%/*}" = "${root%/*}" ] &&
+[ "$(cat "$state/partition" 2>/dev/null)" = 3 ] ||
+    { report "$slot" unverified state_mount_mismatch; exit 0; }
+report "$slot" sibling_readonly native_apply_not_implemented

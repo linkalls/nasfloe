@@ -193,6 +193,7 @@ def main():
             ("A", image, "virtio", ["--observer", "--state-check", "mounted", "--slot", "A", "--partuuid", str(parts[1][2])]),
             ("B", stage / "only-b.img", "sata", ["--observer", "--state-check", "mounted", "--slot", "B", "--partuuid", str(parts[3][2])]),
             ("bad_slot", stage / "bad-slot.img", "sata", ["--observer", "--state-check", "slot-mismatch"]),
+            ("bad_state", stage / "bad-state.img", "sata", ["--observer", "--state-check", "mismatch"]),
             ("none", stage / "neither.img", "virtio", ["--no-boot", "--state-decoy", str(image)]),
         ]
         with image.open("rb") as source:
@@ -213,17 +214,22 @@ def main():
         for name, target, bus, options in cases:
             if name not in ("A", "staged_a"):
                 shutil.copyfile(staged if name == "staged_b" else image, target)
-                if name == "bad_slot":
+                if name in ("bad_slot", "bad_state"):
                     mcopy = build / "host/bin/mcopy"
                     env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
                     esp = f"{target}@@{parts[0][0]}"
                     config = stage / "grub.cfg"
                     subprocess.run([mcopy, "-i", esp, "::EFI/BOOT/grub.cfg", config], env=env, check=True, timeout=20)
                     old = config.read_text()
-                    key = "nasfloe_slot=A "
-                    if old.count(key) != 1:
-                        raise RuntimeError("expected exactly one A loader entry")
-                    config.write_text(old.replace(key, "nasfloe_slot=B "))
+                    if name == "bad_slot":
+                        key, replacement = "nasfloe_slot=A ", "nasfloe_slot=B "
+                    else:
+                        key = f"nasfloe_state={state_uuid}; then"
+                        replacement = f"nasfloe_state={uuid.uuid4()}; then"
+                    expected_count = 1 if name == "bad_slot" else 2
+                    if old.count(key) != expected_count:
+                        raise RuntimeError("unexpected loader entry count")
+                    config.write_text(old.replace(key, replacement, 1))
                     subprocess.run([mcopy, "-o", "-i", esp, config, "::EFI/BOOT/grub.cfg"], env=env, check=True, timeout=20)
                     disk_id, actual = inspect_native_ab(target)
                     if disk_id != expected[0] or actual[1:] != parts[1:] or actual[0][:3] != parts[0][:3]:
@@ -238,6 +244,15 @@ def main():
             )
             print(check.stdout, end="", flush=True)
             check.check_returncode()
+            if name != "none":
+                slot = "unknown" if name == "bad_slot" else ("B" if name in ("B", "staged_b") else "A")
+                state = "unverified" if name in ("bad_slot", "bad_state") else "sibling_readonly"
+                reason = {"bad_slot": "active_root_mismatch", "bad_state": "state_mount_mismatch"}.get(
+                    name, "native_apply_not_implemented")
+                fields = ("update_apply=unavailable", f"active_slot={slot}", f"state={state}", f"reason={reason}")
+                observed_status = re.findall(r"^(?:update_apply|active_slot|state|reason)=[a-zA-Z_]+$", check.stdout, re.M)
+                if observed_status != list(fields):
+                    raise RuntimeError(f"incorrect native update status: {observed_status!r}")
             if name in ("A", "B", "staged_a", "staged_b"):
                 observed = re.findall(r"^NASFLOE_NATIVE_STATE_UUID=([0-9a-f-]{36})$", check.stdout, re.M)
                 if observed != [state_uuid]:
