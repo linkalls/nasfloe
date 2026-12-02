@@ -18,19 +18,39 @@ rootdev=$(awk '$5=="/" {n++; d=$3; if($6 !~ /^ro(,|$)/) bad=1;
     END {if(n!=1 || bad || !ext) exit 1; print d}' /proc/self/mountinfo) ||
     fail 'root is not readonly ext4'
 root=$(readlink -f "/sys/dev/block/$rootdev") || fail 'root identity'
-[ -f "$root/partition" ] && [ "$(cat "$root/partition")" = 2 ] || fail 'unexpected root partition'
+slot=$(awk '
+    {for(i=1;i<=NF;i++) if($i ~ /^nasfloe_slot=/) {n++; value=substr($i,14)}}
+    END {if(n>1 || (n==1 && value!="A" && value!="B")) exit 1; if(n==1) print value}
+' /proc/cmdline) || fail 'invalid boot slot argument'
+case "$slot" in B) active=4 ;; *) active=2 ;; esac
+[ -f "$root/partition" ] && [ "$(cat "$root/partition")" = "$active" ] ||
+    fail 'unexpected root partition'
+if [ -n "$slot" ]; then
+    [ -f /etc/nasfloe-image-slot ] && [ "$(cat /etc/nasfloe-image-slot)" = "$slot" ] ||
+        fail 'slot disagrees with mounted system'
+fi
 parent=${root%/*}
 [ -f "$parent/dev" ] && [ ! -e "$parent/partition" ] || fail 'unexpected root parent'
-end=$(($(cat "$root/start") + $(cat "$root/size")))
-candidate=
+candidate= a= b=
 for part in "$parent"/*; do
-    [ -f "$part/partition" ] && [ "$(cat "$part/partition")" = 3 ] || continue
-    [ -z "$candidate" ] || fail 'ambiguous state partition'
-    candidate=$part
+    [ -f "$part/partition" ] || continue
+    case "$(cat "$part/partition")" in
+        2) [ -z "$a" ] || fail 'ambiguous A partition'; a=$part ;;
+        3) [ -z "$candidate" ] || fail 'ambiguous state partition'; candidate=$part ;;
+        4) [ -z "$b" ] || fail 'ambiguous B partition'; b=$part ;;
+    esac
 done
 [ -n "$candidate" ] || fail 'no sibling state partition'
-[ "$(cat "$candidate/size")" = 32768 ] &&
-    [ "$(cat "$candidate/start")" -ge "$end" ] || fail 'unexpected state geometry'
+[ -n "$a" ] && [ "$(cat "$candidate/size")" = 32768 ] || fail 'unexpected state geometry'
+start=$(cat "$candidate/start")
+aend=$(($(cat "$a/start") + $(cat "$a/size")))
+[ "$start" -ge "$aend" ] || fail 'unexpected state geometry'
+if [ -n "$slot" ]; then
+    [ -n "$b" ] && [ "$(cat "$a/size")" = 163840 ] &&
+        [ "$(cat "$b/size")" = 163840 ] &&
+        [ "$((start + 32768))" -le "$(cat "$b/start")" ] ||
+        fail 'unexpected A/B geometry'
+fi
 devno=$(cat "$candidate/dev")
 dev="/dev/${candidate##*/}"
 [ -b "$dev" ] || fail 'state device unavailable'

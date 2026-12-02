@@ -5,10 +5,22 @@ set -eu
 trap 'echo NASFLOE_NATIVE_AB_FAILED' EXIT
 slot=$(cat /etc/nasfloe-image-slot)
 case "$slot" in A) part=2 ;; B) part=4 ;; *) exit 1 ;; esac
-grep -Eq "(^| )nasfloe_slot=$slot( |$)" /proc/cmdline
+if ! grep -Eq "(^| )nasfloe_slot=$slot( |$)" /proc/cmdline; then
+    # In the malformed loader-argument case, the intended system still boots,
+    # but the positively identified state directory must not be mounted.
+    ! grep -q ' /run/nasfloe-state ' /proc/mounts || exit 1
+    trap - EXIT
+    exit 0
+fi
 dev=$(awk '$5=="/" {n++; d=$3} END {if(n!=1) exit 1; print d}' /proc/self/mountinfo)
 actual=$(readlink -f "/sys/dev/block/$dev")
 [ "$(cat "$actual/partition")" = "$part" ]
-if grep -q ' /run/nasfloe-state ' /proc/mounts; then exit 1; fi
+state=/run/nasfloe-state
+state_dev=$(awk -v p="$state" '$5==p {n++; d=$3} END {if(n!=1) exit 1; print d}' /proc/self/mountinfo)
+actual_state=$(readlink -f "/sys/dev/block/$state_dev")
+[ "${actual%/*}" = "${actual_state%/*}" ]
+[ "$(cat "$actual_state/partition")" = 3 ]
+printf 'NASFLOE_NATIVE_STATE_UUID=%s\n' "$(blkid "/dev/${actual_state##*/}" | awk '
+    {for(i=2;i<=NF;i++) if($i ~ /^UUID=/) {gsub(/"/,"",$i); print substr($i,6)}}')"
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

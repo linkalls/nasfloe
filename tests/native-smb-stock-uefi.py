@@ -104,7 +104,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             expected += [b"Nasfloe state: mounted readonly", b"NASFLOE_STATE_READONLY_OK"]
         rejection = {"mismatch": b"state UUID or type mismatch",
                      "missing": b"no sibling state partition",
-                     "duplicate": b"ambiguous boot argument"}
+                     "duplicate": b"ambiguous boot argument",
+                     "slot-mismatch": b"unexpected root partition"}
         if state_check in rejection:
             expected += [b"Nasfloe state: unavailable (" + rejection[state_check] + b")",
                          b"NASFLOE_STATE_ABSENT_OK"]
@@ -134,7 +135,7 @@ def main():
     parser.add_argument("--ram", type=int, choices=(128, 256, 512), default=256)
     parser.add_argument("--bus", choices=("sata", "virtio"), default="sata")
     parser.add_argument("--observer", action="store_true")
-    parser.add_argument("--state-check", choices=("mounted", "mismatch", "missing", "duplicate"))
+    parser.add_argument("--state-check", choices=("mounted", "mismatch", "missing", "duplicate", "slot-mismatch"))
     parser.add_argument("--state-decoy", type=Path)
     parser.add_argument("--slot", choices=("A", "B"))
     parser.add_argument("--partuuid")

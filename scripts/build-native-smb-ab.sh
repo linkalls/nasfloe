@@ -35,7 +35,8 @@ for slot in A B; do
 done
 state="$tmp/input/state.ext4"
 truncate -s 16M "$state"
-mkfs.ext4 -q -F -L NASFLOE_STATE "$state"
+statefs=$(uuid)
+mkfs.ext4 -q -F -U "$statefs" -L NASFLOE_STATE "$state"
 disk=$(uuid) esp=$(uuid) a=$(uuid) state=$(uuid) b=$(uuid)
 grub-mkimage -d "$modules" -O x86_64-efi -o "$tmp/input/EFI/BOOT/BOOTX64.EFI" \
     -p /EFI/BOOT boot linux fat part_gpt normal serial regexp ext2 echo
@@ -47,10 +48,10 @@ set default=0
 set timeout=0
 menuentry "Nasfloe A/B native ext4 fixture (automatic loader fallback)" {
     if regexp --set=1:bootdisk '^([^,]+),gpt1\$' "\$root"; then
-        if linux (\$bootdisk,gpt2)/boot/bzImage console=ttyS0,115200n8 nasfloe_boot=native-disk nasfloe_slot=A root=PARTUUID=$a rootfstype=ext4 rootflags=noload ro rootwait; then
+        if linux (\$bootdisk,gpt2)/boot/bzImage console=ttyS0,115200n8 nasfloe_boot=native-disk nasfloe_slot=A root=PARTUUID=$a rootfstype=ext4 rootflags=noload ro rootwait nasfloe_state=$statefs; then
             boot
         fi
-        if linux (\$bootdisk,gpt4)/boot/bzImage console=ttyS0,115200n8 nasfloe_boot=native-disk nasfloe_slot=B root=PARTUUID=$b rootfstype=ext4 rootflags=noload ro rootwait; then
+        if linux (\$bootdisk,gpt4)/boot/bzImage console=ttyS0,115200n8 nasfloe_boot=native-disk nasfloe_slot=B root=PARTUUID=$b rootfstype=ext4 rootflags=noload ro rootwait nasfloe_state=$statefs; then
             boot
         fi
     fi
