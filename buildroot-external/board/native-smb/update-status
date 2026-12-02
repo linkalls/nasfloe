@@ -55,6 +55,23 @@ else
     printf 'candidate_policy=not_configured\n'
 fi
 printf 'device_release_floor=unavailable\n'
+# Inspect only the exact mount already tied to the active root's sibling.
+# The observed release is deliberately not passed to candidate verification.
+observed_state_mount() {
+    awk -v dev="$state_dev" '
+    $5=="/run/nasfloe-state" {
+        n++
+        if ($3!=dev || $4!="/" || $6 !~ /^ro(,|$)/ || $1 !~ /^[1-9][0-9]*$/) next
+        for (i=7;i+3<=NF;i++)
+            if ($i=="-" && $(i+1)=="ext4" && $(i+3) ~ /^ro(,|$)/) id=$1
+    }
+    END {if (n!=1 || id=="") exit 1; print id}
+' /proc/self/mountinfo
+}
+state_mount=$(observed_state_mount) &&
+floor_observation=$(/usr/bin/nasfloe-update-verify --observe-floor "$state_mount" 2>/dev/null) &&
+[ "$(observed_state_mount)" = "$state_mount" ] || floor_observation=floor_record=unverified
+printf '%s\n' "$floor_observation"
 
 # Kernel block sizes/starts are expressed in 512-byte sectors, regardless
 # of the drive's logical sector size. Bound decimal inputs before arithmetic.

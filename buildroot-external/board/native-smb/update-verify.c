@@ -168,6 +168,46 @@ static uint64_t installed_policy(uint8_t key[ED25519_KEY_SIZE])
     return current;
 }
 
+/* A local format observation, not a release policy. The caller compares
+ * the actual pinned mount ID to the unique, full readonly sibling mount
+ * it observed. Persistent state is not a trust anchor for this verifier. */
+static int observe_floor(const char *id_text)
+{
+    const char *id = id_text, *id_end = id + strlen(id);
+    uint64_t expected = decimal(&id, id_end);
+    if (!expected || id != id_end) reject("invalid state mount ID");
+    const int flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int run = open("/run", flags);
+    int state = run < 0 ? -1 : openat(run, "nasfloe-state", flags);
+    struct statfs fs;
+    struct statvfs vfs;
+    struct stat st;
+    if (state < 0 || fstatfs(state, &fs) || fs.f_type != EXT4_SUPER_MAGIC ||
+        fstatvfs(state, &vfs) || !(vfs.f_flag & ST_RDONLY) ||
+        fstat(state, &st) || st.st_uid || (st.st_mode & (S_IWGRP | S_IWOTH)) ||
+        mount_id(state) != expected || mount_id(run) == expected)
+        reject("unexpected state mount");
+    int path = openat(state, "update-floor", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (path < 0 && errno == ENOENT) {
+        puts("floor_record=absent");
+        return 0;
+    }
+    if (path < 0 || mount_id(path) != expected) reject("unexpected floor mount");
+    uint64_t size;
+    char record[64];
+    int fd = regular_fd(path, &size, 1);
+    if (size > sizeof(record)) reject("floor record too large");
+    read_exact(fd, record, (size_t)size);
+    end_file(fd);
+    static const char header[] = "nasfloe-native-floor-v1\nrelease=";
+    const char *p = record, *end = record + size;
+    literal(&p, end, header);
+    uint64_t release = decimal(&p, end);
+    if (!release || end - p != 1 || *p != '\n') reject("invalid floor record");
+    printf("floor_record=observed\nobserved_floor_release=%" PRIu64 "\n", release);
+    return 0;
+}
+
 static void check_image(const char *name, uint64_t expected, const char *hex)
 {
     uint64_t actual;
@@ -193,6 +233,7 @@ static void check_image(const char *name, uint64_t expected, const char *hex)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--observe-floor")) return observe_floor(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--installed-policy-status")) {
         uint8_t key[ED25519_KEY_SIZE];
         uint64_t release = installed_policy(key);

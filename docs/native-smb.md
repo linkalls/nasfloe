@@ -508,6 +508,21 @@ changes, consume a device-wide release floor or enable staging or writes.
 The QEMU fixture checks a valid small candidate, a tampered payload and
 a valid signed candidate exceeding the slot by one byte.
 
+The status command can observe a development record named `update-floor`
+in the read-only sibling state filesystem. The format is exactly
+`nasfloe-native-floor-v1` followed by `release=N` on the next line and a final
+LF. N is positive, canonical and no more than 18 decimal digits. It reports
+`floor_record=absent`, `unverified`, or `observed`, with the observed number
+only in the last case. The file must be a small root-owned regular file on
+the same pinned mount, neither group- nor world-writable. This is not a
+trusted release floor: neither verifier mode consumes the number, no
+shipping component provisions it, and restoring a disk could restore an
+old record. `device_release_floor=unavailable` remains explicit. Unlike the
+test-only `boot-good.env`, the observed file never selects a boot slot.
+Add `--floor-observation --candidate-verify` to the A/B QEMU harness to
+exercise absent, malformed, separately mounted, and valid records, including
+a read from both slots without granting the record authority.
+
 With `--candidate-verify --signed-stage --trial`, the disposable test
 provisions release 1 in A and release 2 in the signed B slot under the
 same test public key. The read-only verifier accepts the signed release 2

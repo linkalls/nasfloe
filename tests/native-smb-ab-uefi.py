@@ -190,6 +190,37 @@ def install_verify_fixtures(root, stage, fs, debugfs):
     return files["installed-policy"]
 
 
+def seed_floor(stage, disk, expected, debugfs, record):
+    # Only private fixture disks and the positively inspected state extent.
+    start, length, _, _ = expected[1][2]
+    state = stage / "floor-state.ext4"
+    source = stage / "floor-record"
+    source.write_bytes(record)
+    if not disk.is_file() or disk.is_symlink() or disk.parent != stage:
+        raise RuntimeError("not a private disposable fixture image")
+    with disk.open("rb") as stream:
+        stream.seek(start)
+        data = stream.read(length)
+    if len(data) != length:
+        raise RuntimeError("not an intact disposable state extent")
+    state.write_bytes(data)
+    outside = sha256_ranges(disk, start, length)
+    subprocess.run([debugfs, "-w", "-R", f"write {source} /update-floor", state],
+                   check=True, timeout=20)
+    if subprocess.check_output([debugfs, "-R", "cat /update-floor", state],
+                               timeout=20) != record:
+        raise RuntimeError("floor fixture record did not round-trip")
+    data = state.read_bytes()
+    if len(data) != length:
+        raise RuntimeError("floor fixture changed state image size")
+    with disk.open("r+b") as stream:
+        stream.seek(start)
+        if stream.write(data) != length:
+            raise RuntimeError("short fixture state write")
+    if sha256_ranges(disk, start, length) != outside:
+        raise RuntimeError("floor fixture changed another disk extent")
+
+
 def blank_slot(target, expected, indexes):
     _, parts = expected
     with target.open("r+b") as out:
@@ -223,7 +254,11 @@ def main():
                         help="also persist readiness from within signed B on a disposable state partition")
     parser.add_argument("--candidate-verify", action="store_true",
                         help="exercise the installed read-only candidate verifier in A and B")
+    parser.add_argument("--floor-observation", action="store_true",
+                        help="test observational reading of a local floor record")
     cfg = parser.parse_args()
+    if cfg.floor_observation and (cfg.signed_stage or not cfg.candidate_verify):
+        parser.error("--floor-observation requires --candidate-verify without --signed-stage")
     if cfg.guest_ready and not cfg.ready:
         parser.error("--guest-ready requires --ready")
     if cfg.ready and not cfg.trial:
@@ -280,6 +315,11 @@ def main():
                 ("staged_b", stage / "staged-fallback.img", "sata",
                  ["--observer", "--state-check", "mounted", "--slot", "B", "--partuuid", str(parts[3][2])]),
             ]
+        if cfg.floor_observation:
+            normal_a = cases[0][3]
+            cases += [(name, stage / f"{name}.img", "virtio", normal_a)
+                      for name in ("floor_a", "floor_bad")]
+            cases += [("floor_b", stage / "floor_b.img", "sata", cases[1][3])]
         for name, target, bus, options in cases:
             if name not in ("A", "staged_a"):
                 shutil.copyfile(staged if name == "staged_b" else image, target)
@@ -303,6 +343,12 @@ def main():
                     disk_id, actual = inspect_native_ab(target)
                     if disk_id != expected[0] or actual[1:] != parts[1:] or actual[0][:3] != parts[0][:3]:
                         raise RuntimeError("bad slot case changed non-ESP data")
+                elif name.startswith("floor_"):
+                    release = b"09" if name == "floor_bad" else b"9"
+                    seed_floor(stage, target, expected, debugfs,
+                               b"nasfloe-native-floor-v1\nrelease=" + release + b"\n")
+                    if name == "floor_b":
+                        blank_slot(target, inspect_native_ab(target), (1,))
                 else:
                     blank_slot(target, inspect_native_ab(staged) if name == "staged_b" else expected,
                                (1,) if name in ("B", "staged_b") else (1, 3))
@@ -314,7 +360,7 @@ def main():
             print(check.stdout, end="", flush=True)
             check.check_returncode()
             if name != "none":
-                slot = "unknown" if name == "bad_slot" else ("B" if name in ("B", "staged_b") else "A")
+                slot = "unknown" if name == "bad_slot" else ("B" if name in ("B", "staged_b", "floor_b") else "A")
                 state = "unverified" if name in ("bad_slot", "bad_state") else "sibling_readonly"
                 reason = {"bad_slot": "active_root_mismatch", "bad_state": "state_mount_mismatch"}.get(
                     name, "native_apply_not_implemented")
@@ -343,10 +389,19 @@ def main():
                                        "inactive_slot_capacity_bytes=83886080"]
                 if target_fields != expected_target:
                     raise RuntimeError(f"incorrect inactive slot observation: {target_fields!r}")
-            if name in ("A", "staged_a"):
+            floor_fields = re.findall(r"^(?:floor_record|observed_floor_release)=[a-z_0-9]+$",
+                                      check.stdout, re.M)
+            expected_floor = {
+                "floor_a": ["floor_record=observed", "observed_floor_release=9"],
+                "floor_b": ["floor_record=observed", "observed_floor_release=9"],
+                "floor_bad": ["floor_record=unverified"],
+            }.get(name, ["floor_record=absent"] if name in ("A", "B", "staged_a", "staged_b") else [])
+            if floor_fields != expected_floor:
+                raise RuntimeError(f"unexpected floor observation in {name}: {floor_fields!r}")
+            if name in ("A", "staged_a", "floor_a", "floor_bad"):
                 if check.stdout.count("NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD") != 1:
                     raise RuntimeError("mounted inactive slot was not withheld and rediscovered")
-            if name in ("A", "B", "staged_a", "staged_b"):
+            if name in ("A", "B", "staged_a", "staged_b", "floor_a", "floor_b", "floor_bad"):
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
                     raise RuntimeError("candidate verification missing or unexpected")

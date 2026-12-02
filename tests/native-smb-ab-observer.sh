@@ -60,5 +60,16 @@ fi
 if [ -f /opt/nasfloe-verify-test/run.sh ]; then
     sh /opt/nasfloe-verify-test/run.sh
 fi
+# A bind of the exact same inode creates another mount ID. It must
+# withhold the observation rather than accepting a substituted file.
+if printf '%s\n' "$status" | grep -qx floor_record=observed; then
+    floor=/run/nasfloe-state/update-floor
+    mount --bind "$floor" "$floor"
+    hidden=$(nasfloe-update-status)
+    umount "$floor"
+    printf '%s\n' "$hidden" | grep -qx floor_record=unverified
+    ! printf '%s\n' "$hidden" | grep -q '^observed_floor_release=' || exit 1
+    [ "$(nasfloe-update-status)" = "$status" ]
+fi
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT
