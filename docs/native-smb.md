@@ -367,5 +367,17 @@ allowlisted key from the guest's state record and requires the exact release.
 The test checks a clean ext4 state, identical fixture settings, no leftover
 temporary record, and no writes outside p3 other than the trial flag. Both
 subsequent boots must leave the entire disk unchanged. This fixture is not a
-production updater or a production health policy; interrupted writes, hangs
-and real hardware are not covered by this case.
+production updater or a production health policy.
+
+The same guest test also runs a separate deliberately interrupted trial:
+after the temporary acknowledgement is synced, but before the rename,
+the guest signals readiness and stops at that line. The harness terminates
+QEMU, then cold-boots the same disk with no repair or rearming. GRUB must
+select A and A must reach login with the original read-only state. The test
+checks that the original settings and the temporary block are intact, there
+is no committed acknowledgement, and no byte outside p3 changes except the
+consumed ESP flag. An extracted copy of the state is allowed to replay its
+journal and is then checked again; this never repairs the boot disk. The
+normal success case starts from pristine fixture state again. This tests a
+specific pre-rename boundary with QEMU writethrough, not every physical
+power-loss timing, device write cache, a hang/watchdog, or real hardware.

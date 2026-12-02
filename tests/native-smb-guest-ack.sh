@@ -45,6 +45,12 @@ umask 077
     fail already-present
 (set -C; cat /etc/nasfloe-native-test-good-env >"$point/boot-good.tmp") || fail create
 sync
+# Only the disposable power-cut case halts here. Never publish the record
+# after signalling that the harness can cut power.
+if grep -qw nasfloe_guest_ack_cut=before-rename /proc/cmdline; then
+    echo NASFLOE_NATIVE_GUEST_ACK_TEMP_SYNCED
+    while :; do sleep 1; done
+fi
 mv "$point/boot-good.tmp" "$point/boot-good.env" || fail publish
 sync
 umount "$point" || fail durable-unmount

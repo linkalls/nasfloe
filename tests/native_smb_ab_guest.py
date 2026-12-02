@@ -7,6 +7,7 @@ from native_smb_ab_ready import PROMOTED, READONLY, SLOT_B, STOCK, check_health,
 from native_smb_ab_trial import LOGIN, PANIC, PRIOR, TRIAL, digest
 
 ACK = b"NASFLOE_NATIVE_GUEST_ACK_DURABLE"
+TEMP_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_TEMP_SYNCED"
 REJECTED = b"NASFLOE_NATIVE_GUEST_ACK_REJECTED"
 SETTINGS = b"schema=1\nname=native-guest-ack-test\n"
 
@@ -74,38 +75,81 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     before = state.read_bytes()
     if len(before) != length:
         raise RuntimeError("wrong state extent size")
-    with disk.open("r+b") as out:
-        out.seek(start)
-        if out.write(before) != length:
-            raise RuntimeError("short fixture state write")
-        out.flush()
-        os.fsync(out.fileno())
+    def restore_state_fixture():
+        with disk.open("r+b") as out:
+            out.seek(start)
+            if out.write(before) != length:
+                raise RuntimeError("short fixture state write")
+            out.flush()
+            os.fsync(out.fileno())
+
+    def snapshot_state(expected_outside):
+        # Substitute old state bytes only in the hash. Outside p3, the
+        # single consumed trial-flag change must be the only difference.
+        masked = hashlib.sha256()
+        with disk.open("rb") as raw:
+            remaining = start
+            while remaining:
+                block = raw.read(min(remaining, 1024**2))
+                if not block:
+                    raise RuntimeError("short disk prefix read")
+                remaining -= len(block)
+                masked.update(block)
+            blob = raw.read(length)
+            if len(blob) != length:
+                raise RuntimeError("short state readback")
+            masked.update(before)
+            while block := raw.read(1024**2):
+                masked.update(block)
+        if masked.hexdigest() != expected_outside:
+            raise RuntimeError("guest wrote outside its state extent")
+        state.write_bytes(blob)
+
+    def read_file(name):
+        return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
+                                       timeout=20)
+
+    # Deliberately cut power after the guest syncs the temporary file.
+    # No host rearm, filesystem repair or promotion before the next boot.
+    install_config(0, init="nasfloe_guest_ack=1 nasfloe_guest_ack_cut=before-rename",
+                   promotion=loader)
+    restore_state_fixture()
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, TEMP_SYNCED),
+         (ACK, REJECTED, PANIC, PROMOTED, LOGIN), TEMP_SYNCED, once=(TRIAL, TEMP_SYNCED))
+    snapshot_state(expected)
+    cut_disk = digest(disk)
+    good_boot("guest-cut-before-rename")
+    if digest(disk) != cut_disk:
+        raise RuntimeError("rollback boot changed the interrupted disk")
+    # Inspect the exact state A saw (ro,noload), then allow ext4 recovery
+    # only on the extracted regular-file copy, never on the boot disk.
+    if read_file("settings.conf") != SETTINGS or read_file("boot-good.env"):
+        raise RuntimeError("interrupted state lost settings or published a record")
+    if read_file("boot-good.tmp") != env_block(release):
+        raise RuntimeError("no durable temporary record at simulated power cut")
+    recovery = subprocess.run([e2fsck, "-p", state], capture_output=True, timeout=20)
+    if recovery.returncode not in (0, 1):
+        raise RuntimeError(f"interrupted state copy cannot be recovered: {recovery.stdout!r} {recovery.stderr!r}")
+    tool(e2fsck, "-fn", state)
+    if read_file("settings.conf") != SETTINGS or read_file("boot-good.env"):
+        raise RuntimeError("recovery of state copy lost settings or published a record")
+    if digest(disk) != cut_disk:
+        raise RuntimeError("state-copy recovery changed the interrupted disk")
+    print("NASFLOE_NATIVE_GUEST_ACK_POWER_CUT_OK rollback=A state_only=true", flush=True)
+
+    # Start the successful case from the exact pristine test state again,
+    # not from the interrupted disk's journal or leftover temporary entry.
+    install_config(0, init="nasfloe_guest_ack=1", promotion=loader)
+    restore_state_fixture()
     expected = arm()
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, ACK, LOGIN),
-         (REJECTED, PANIC, PROMOTED, b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
+         (REJECTED, PANIC, PROMOTED, TEMP_SYNCED, b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
          LOGIN, once=(TRIAL, ACK))
-
-    # Substitute the known old state bytes only in the hash: every byte
-    # elsewhere must match the expected single trial-flag change.
-    masked = hashlib.sha256()
-    with disk.open("rb") as raw:
-        remaining = start
-        while remaining:
-            block = raw.read(min(remaining, 1024**2))
-            if not block:
-                raise RuntimeError("short disk prefix read")
-            remaining -= len(block)
-            masked.update(block)
-        state.write_bytes(raw.read(length))
-        masked.update(before)
-        while block := raw.read(1024**2):
-            masked.update(block)
-    if masked.hexdigest() != expected:
-        raise RuntimeError("guest wrote outside its state extent")
+    snapshot_state(expected)
     tool(e2fsck, "-fn", state)
     for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(release))):
-        if subprocess.check_output([debugfs, "-R", f"cat /{file}", state],
-                                   timeout=20) != data:
+        if read_file(file) != data:
             raise RuntimeError(f"failed guest readback: {file}")
     if b"boot-good.tmp" in subprocess.check_output([debugfs, "-R", "ls -l /", state],
                                                  timeout=20):
