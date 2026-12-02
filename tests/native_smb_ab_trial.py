@@ -54,7 +54,7 @@ def boot(command, required, forbidden, final, once=()):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False):
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
@@ -211,5 +211,10 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             if digest(disk) != promoted:
                 raise RuntimeError("promoted reboot wrote to the disk")
         print("NASFLOE_NATIVE_HEALTH_PROMOTION_OK cold_boots=2", flush=True)
+    if guest_ready:
+        from native_smb_ab_guest import exercise_guest
+        exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
+                       arm, verify_consumed, good_boot, b, b_uuid, ro_root,
+                       same_state, state_uuid, ready_release)
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")

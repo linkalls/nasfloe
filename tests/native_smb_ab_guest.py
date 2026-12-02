@@ -1,0 +1,120 @@
+"""Native durable guest acknowledgement on a disposable virtual disk only."""
+import hashlib
+import os
+import subprocess
+
+from native_smb_ab_ready import PROMOTED, READONLY, SLOT_B, STOCK, check_health, promoted_entry
+from native_smb_ab_trial import LOGIN, PANIC, PRIOR, TRIAL, digest
+
+ACK = b"NASFLOE_NATIVE_GUEST_ACK_DURABLE"
+REJECTED = b"NASFLOE_NATIVE_GUEST_ACK_REJECTED"
+SETTINGS = b"schema=1\nname=native-guest-ack-test\n"
+
+
+def env_block(release):
+    prefix = f"# GRUB Environment Block\nnasfloe_good={release}\n".encode()
+    return prefix + b"#" * (1024 - len(prefix))
+
+
+def install_guest(root, stage, candidate, debugfs, release, state_uuid):
+    code = root / "tests/native-smb-guest-ack.sh"
+    expected = stage / "guest-expected-uuid"
+    expected.write_text(state_uuid + "\n")
+    good = stage / "guest-expected-env"
+    good.write_bytes(env_block(release))
+    entry = "/etc/init.d/S99zzguestack"
+    for source, target in (
+        (code, entry),
+        (expected, "/etc/nasfloe-native-test-state-uuid"),
+        (good, "/etc/nasfloe-native-test-good-env"),
+    ):
+        subprocess.run([debugfs, "-w", "-R", f"write {source} {target}", candidate],
+                       check=True, timeout=20)
+        if subprocess.check_output([debugfs, "-R", f"cat {target}", candidate],
+                                   timeout=20) != source.read_bytes():
+            raise RuntimeError("guest acknowledgement fixture readback failed")
+    subprocess.run([debugfs, "-w", "-R", f"set_inode_field {entry} mode 0100755", candidate],
+                   check=True, timeout=20)
+    inode = subprocess.check_output([debugfs, "-R", f"stat {entry}", candidate], timeout=20)
+    if b"Mode:  0755" not in inode:
+        raise RuntimeError("guest acknowledgement fixture not executable")
+
+
+def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
+                   arm, verify_consumed, good_boot, b, b_uuid, ro_root, same_state,
+                   state_uuid, release):
+    start, length = parts[2][:2]
+    state = work / "guest-state.ext4"
+    debugfs = build / "host/sbin/debugfs"
+    e2fsck = debugfs.with_name("e2fsck")
+    # Use the partition on this VM disk. Do not read an environment block on
+    # another disk, source script text, or treat a missing block as healthy.
+    loader = promoted_entry(b_uuid, state_uuid, release)
+    loader = loader.replace('${env_file}', '($bootdisk,gpt3)/boot-good.env')
+    tool(build / "host/bin/grub-editenv", work / "grubenv", "unset", "nasfloe_good")
+    install_config(0, init="nasfloe_guest_ack=1", promotion=loader)
+
+    # A real trial with the right p3 UUID but a missing settings sentinel may
+    # reach login, yet the guest must not write any acknowledgement.
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B,
+                   REJECTED + b" settings", LOGIN), (ACK, PANIC, PROMOTED), LOGIN)
+    verify_consumed(expected)
+    good_boot("guest-denied-settings")
+    print("NASFLOE_NATIVE_GUEST_ACK_DENIED_OK", flush=True)
+
+    # Provision a known settings file on this fixture only.
+    with disk.open("rb") as raw:
+        raw.seek(start)
+        state.write_bytes(raw.read(length))
+    settings = work / "fixture-settings.conf"
+    settings.write_bytes(SETTINGS)
+    tool(debugfs, "-w", "-R", f"write {settings} /settings.conf", state)
+    tool(e2fsck, "-fn", state)
+    before = state.read_bytes()
+    if len(before) != length:
+        raise RuntimeError("wrong state extent size")
+    with disk.open("r+b") as out:
+        out.seek(start)
+        if out.write(before) != length:
+            raise RuntimeError("short fixture state write")
+        out.flush()
+        os.fsync(out.fileno())
+    expected = arm()
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, ACK, LOGIN),
+         (REJECTED, PANIC, PROMOTED, b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
+         LOGIN, once=(TRIAL, ACK))
+
+    # Substitute the known old state bytes only in the hash: every byte
+    # elsewhere must match the expected single trial-flag change.
+    masked = hashlib.sha256()
+    with disk.open("rb") as raw:
+        remaining = start
+        while remaining:
+            block = raw.read(min(remaining, 1024**2))
+            if not block:
+                raise RuntimeError("short disk prefix read")
+            remaining -= len(block)
+            masked.update(block)
+        state.write_bytes(raw.read(length))
+        masked.update(before)
+        while block := raw.read(1024**2):
+            masked.update(block)
+    if masked.hexdigest() != expected:
+        raise RuntimeError("guest wrote outside its state extent")
+    tool(e2fsck, "-fn", state)
+    for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(release))):
+        if subprocess.check_output([debugfs, "-R", f"cat /{file}", state],
+                                   timeout=20) != data:
+            raise RuntimeError(f"failed guest readback: {file}")
+    if b"boot-good.tmp" in subprocess.check_output([debugfs, "-R", "ls -l /", state],
+                                                 timeout=20):
+        raise RuntimeError("temporary guest acknowledgement survived")
+    promoted = digest(disk)
+    # GRUB consumes the guest record on the next boot, no host edit. The
+    # promoted B boot command has no writer token and must change no bytes.
+    for _ in range(2):
+        check_health(boot, command, b, ro_root, same_state, release, promoted=True)
+        if digest(disk) != promoted:
+            raise RuntimeError("normal B reboot changed the fixture")
+    print("NASFLOE_NATIVE_GUEST_ACK_OK state_only=true cold_boots=2", flush=True)

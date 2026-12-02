@@ -350,3 +350,22 @@ Two cold boots must then select B with no writes. Whole-disk hashes
 also verify all bytes outside the ESP stay unchanged by promotion.
 This does not implement production boot confirmation, authenticated
 attestation, a storage write/health check, or in-OS updates.
+
+Add `--guest-ready` to the same invocation to test a separate, guest-owned
+confirmation path. The fixture inserts a test-only boot hook into the signed
+B candidate. It runs only for an armed trial, after the existing read-only
+state checks. It identifies the mounted B root and p3 on the same virtual
+disk, checks the expected UUID, release and fixture settings, and rejects an
+absent settings sentinel. The rejected case boots A next and changes only
+the consumed trial flag.
+
+For the healthy case, the hook briefly mounts only the fixture state
+partition writable, syncs a temporary file, renames it to publish the
+confirmation, then syncs, unmounts and restores read-only access. The host
+does not promote B: on the following cold boots, GRUB reads only the
+allowlisted key from the guest's state record and requires the exact release.
+The test checks a clean ext4 state, identical fixture settings, no leftover
+temporary record, and no writes outside p3 other than the trial flag. Both
+subsequent boots must leave the entire disk unchanged. This fixture is not a
+production updater or a production health policy; interrupted writes, hangs
+and real hardware are not covered by this case.

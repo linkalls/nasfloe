@@ -34,7 +34,7 @@ def sha256_ranges(path, start, length):
     return path.stat().st_size, digest.hexdigest()
 
 
-def exercise_signed_stage(root, stage, source, expected, debugfs):
+def exercise_signed_stage(root, stage, source, expected, debugfs, guest_uuid=None):
     # Host test only: its only writable disk is a regular file constructed in
     # our private temp directory. Never take a target path from guest input.
     sys.path.insert(0, str(root / "tools"))
@@ -57,6 +57,9 @@ def exercise_signed_stage(root, stage, source, expected, debugfs):
                                         candidate], text=True, timeout=20)
     if observed.strip() != EXPECTED_NATIVE_UPDATE:
         raise RuntimeError("candidate marker was not installed")
+    if guest_uuid is not None:
+        from native_smb_ab_guest import install_guest
+        install_guest(root, stage, candidate, debugfs, EXPECTED_NATIVE_UPDATE, guest_uuid)
     e2fsck = debugfs.with_name("e2fsck")
     subprocess.run([e2fsck, "-fn", candidate], check=True, timeout=20)
 
@@ -150,7 +153,11 @@ def main():
                         help="also test native one-shot rollback after a signed B stage")
     parser.add_argument("--ready", action="store_true",
                         help="also test host-verified health and persist a test boot choice")
+    parser.add_argument("--guest-ready", action="store_true",
+                        help="also persist readiness from within signed B on a disposable state partition")
     cfg = parser.parse_args()
+    if cfg.guest_ready and not cfg.ready:
+        parser.error("--guest-ready requires --ready")
     if cfg.ready and not cfg.trial:
         parser.error("--ready requires --trial")
     if cfg.trial and not cfg.signed_stage:
@@ -188,8 +195,12 @@ def main():
             ("bad_slot", stage / "bad-slot.img", "sata", ["--observer", "--state-check", "slot-mismatch"]),
             ("none", stage / "neither.img", "virtio", ["--no-boot", "--state-decoy", str(image)]),
         ]
+        with image.open("rb") as source:
+            source.seek(parts[2][0] + 1024 + 0x68)
+            state_uuid = str(uuid.UUID(bytes=source.read(16)))
         if cfg.signed_stage:
-            staged = exercise_signed_stage(root, stage, image, expected, debugfs)
+            staged = exercise_signed_stage(root, stage, image, expected, debugfs,
+                                           state_uuid if cfg.guest_ready else None)
             # First boot is stock A without any bootloader change. Then use a
             # separate copy with A's primary superblock blanked to exercise
             # the already-tested loader fallback, not an updater promotion.
@@ -199,9 +210,6 @@ def main():
                 ("staged_b", stage / "staged-fallback.img", "sata",
                  ["--observer", "--state-check", "mounted", "--slot", "B", "--partuuid", str(parts[3][2])]),
             ]
-        with image.open("rb") as source:
-            source.seek(parts[2][0] + 1024 + 0x68)
-            state_uuid = str(uuid.UUID(bytes=source.read(16)))
         for name, target, bus, options in cases:
             if name not in ("A", "staged_a"):
                 shutil.copyfile(staged if name == "staged_b" else image, target)
@@ -240,7 +248,8 @@ def main():
         if cfg.trial:
             from native_smb_ab_trial import exercise_trial
             exercise_trial(root, stage, staged, build, cfg.ovmf_code, cfg.ovmf_vars,
-                           state_uuid, EXPECTED_NATIVE_UPDATE if cfg.ready else None)
+                           state_uuid, EXPECTED_NATIVE_UPDATE if cfg.ready else None,
+                           guest_ready=cfg.guest_ready)
         if inspect_native_ab(image) != expected:
             raise RuntimeError("tests changed the source image")
 
