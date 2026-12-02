@@ -33,3 +33,4 @@ install -D -m 0755 "$board/update-status" "$target/usr/bin/nasfloe-update-status
 # Reuse the native Samba profile's existing Nettle libraries.
 "$HOST_DIR/bin/x86_64-linux-gcc" -std=c11 -Os -Wall -Wextra -Werror \
     "$board/update-verify.c" -o "$target/usr/bin/nasfloe-update-verify" -lhogweed -lnettle
+sh "$board/provision-update-policy" "$target"

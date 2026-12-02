@@ -445,18 +445,25 @@ instead of passing a public key and release counter at each invocation:
 nasfloe-update-verify --installed /media/manifest /media/signature /media/slot.img
 ```
 
-An image builder can opt in by packaging a root-owned
-`/etc/nasfloe-update-policy` without group or other write permission. Use
-these exact ASCII lines and a final LF, replacing the example fields with
-the *running image's* canonical release counter and its trusted public key:
+The Buildroot post-build hook can provision that file from a locally
+trusted **public** key and the release counter of the image being built.
+On the build host, set both inputs together:
 
-```text
-nasfloe-native-policy-v1
-release=1
-public_key=<64 lowercase hexadecimal characters>
+```sh
+# update.pub is the trusted raw 32-byte Ed25519 public key, not a private key.
+pub_hex="$(od -An -v -tx1 /trusted/update.pub | tr -d '[:space:]')"
+NASFLOE_IMAGE_RELEASE=1 NASFLOE_UPDATE_PUBLIC_KEY_HEX="$pub_hex" \
+    make -C "$work/out" BR2_DL_DIR="$work/dl"
 ```
 
-No policy or key is provisioned by the default build. The installed mode
+Use the current image's canonical decimal release (at most 18 digits;
+no leading zero except for zero itself). The hook accepts exactly
+64 lowercase hex digits, writes the read-only image's root-owned policy
+with mode 0644, and fails the build for incomplete or malformed inputs.
+Do not use a stale image from a failed build. Keep the signing private key
+out of the build entirely. The default build takes neither input and removes
+any leftover policy from an incremental build's target directory on purpose.
+The installed mode
 requires a read-only ext4 root and rejects missing files, symlinks and
 other mounts, including a separate bind mount of the same policy file.
 It never falls back to a key or release picked by the candidate. The
