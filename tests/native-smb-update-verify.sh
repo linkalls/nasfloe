@@ -33,8 +33,17 @@ reject 'payload digest mismatch' --installed next-manifest next-signature change
 # Bind-mount the same policy inode at the same name. Device, owner, mode
 # and bytes still match; only the kernel mount ID distinguishes it.
 policy=/etc/nasfloe-update-policy
+policy_view=$(nasfloe-update-status)
+printf '%s\n' "$policy_view" | grep -qx 'candidate_policy=running_image'
+printf '%s\n' "$policy_view" | grep -qx "running_release=$expected"
+printf '%s\n' "$policy_view" | grep -qx 'device_release_floor=unavailable'
 mount --bind "$policy" "$policy"
 reject 'installed policy absent or not part of the root mount' --installed next-manifest next-signature payload
+reject 'installed policy absent or not part of the root mount' --installed-policy-status
+policy_view=$(nasfloe-update-status)
+printf '%s\n' "$policy_view" | grep -qx 'candidate_policy=rejected'
+! printf '%s\n' "$policy_view" | grep -q '^running_release='
+printf '%s\n' "$policy_view" | grep -qx 'update_apply=unavailable'
 umount "$policy"
 [ "$("$verify" --installed next-manifest next-signature payload)" = "$next" ]
 reject 'invalid signature' other-key 1 manifest signature payload

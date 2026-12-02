@@ -193,9 +193,16 @@ static void check_image(const char *name, uint64_t expected, const char *hex)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--installed-policy-status")) {
+        uint8_t key[ED25519_KEY_SIZE];
+        uint64_t release = installed_policy(key);
+        printf("candidate_policy=running_image\nrunning_release=%" PRIu64 "\n", release);
+        return 0;
+    }
     int installed = argc == 5 && !strcmp(argv[1], "--installed");
     if (!(installed || (argc == 6 && argv[1][0] != '-'))) {
-        fputs("usage: nasfloe-update-verify --installed MANIFEST SIGNATURE PAYLOAD\n"
+        fputs("usage: nasfloe-update-verify --installed-policy-status\n"
+              "   or: nasfloe-update-verify --installed MANIFEST SIGNATURE PAYLOAD\n"
               "   or: nasfloe-update-verify LOCAL_PUBLIC_KEY CURRENT_RELEASE MANIFEST SIGNATURE PAYLOAD\n",
               stderr);
         return 2;

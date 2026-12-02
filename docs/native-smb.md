@@ -472,6 +472,13 @@ This relies on the integrity of the running image and its mount namespace.
 It does not implement secure boot, a device-wide rollback counter, key
 rotation, or write authorization. After falling back to an older slot, the
 counter in that older running image is still its own release counter.
+On an identified A/B boot with a read-only sibling state mount,
+`nasfloe-update-status` now distinguishes an accepted running-image
+policy, an unconfigured verifier and a rejected policy. It shows
+`running_release` only when the same parser and mount checks used by
+`--installed` accept the policy. `device_release_floor=unavailable`
+and `update_apply=unavailable` are explicit: no device-wide floor is
+consumed and no command here installs an update.
 
 With `--candidate-verify --signed-stage --trial`, the disposable test
 provisions release 1 in A and release 2 in the signed B slot under the

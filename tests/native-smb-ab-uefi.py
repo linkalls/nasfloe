@@ -310,6 +310,18 @@ def main():
                 observed_status = re.findall(r"^(?:update_apply|active_slot|state|reason)=[a-zA-Z_]+$", check.stdout, re.M)
                 if observed_status != list(fields):
                     raise RuntimeError(f"incorrect native update status: {observed_status!r}")
+                policy_fields = re.findall(
+                    r"^(?:candidate_policy|running_release|device_release_floor)=[a-z_0-9]+$", check.stdout, re.M)
+                expected_policy = []
+                if state == "sibling_readonly":
+                    if cfg.candidate_verify:
+                        expected_policy = ["candidate_policy=running_image",
+                                           f"running_release={2 if name == 'staged_b' else 1}"]
+                    else:
+                        expected_policy = ["candidate_policy=not_configured"]
+                    expected_policy += ["device_release_floor=unavailable"]
+                if policy_fields != expected_policy:
+                    raise RuntimeError(f"incorrect native update policy status: {policy_fields!r}")
             if name in ("A", "B", "staged_a", "staged_b"):
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):

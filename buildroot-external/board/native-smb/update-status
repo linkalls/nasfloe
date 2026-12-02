@@ -31,3 +31,14 @@ state=$(readlink -f "/sys/dev/block/$state_dev") &&
 [ "$(cat "$state/partition" 2>/dev/null)" = 3 ] ||
     { report "$slot" unverified state_mount_mismatch; exit 0; }
 report "$slot" sibling_readonly native_apply_not_implemented
+# A verifier's running-image policy is not a device-wide release floor,
+# and neither policy status nor a sibling mount authorizes update writes.
+policy=/etc/nasfloe-update-policy
+if policy_status=$(/usr/bin/nasfloe-update-verify --installed-policy-status 2>/dev/null); then
+    printf '%s\n' "$policy_status"
+elif [ -e "$policy" ] || [ -L "$policy" ]; then
+    printf 'candidate_policy=rejected\n'
+else
+    printf 'candidate_policy=not_configured\n'
+fi
+printf 'device_release_floor=unavailable\n'
