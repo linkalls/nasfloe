@@ -73,6 +73,28 @@ GCC 13.3/glibc toolchain as a preinstalled external toolchain; OpenMP is
 available and native RPC is not. Neither default build configuration nor
 on-device update behavior was changed.
 
+Add `--verify-mount` and use the lab kernel rather than the stock one to
+exercise RAUC's development-only `mount` command against the same bundle.
+This mode allows only verity bundles and requests a complete dm-verity
+precheck. It requires a read-only SquashFS mount backed by a device-mapper
+device, checks the mounted payload's SHA-256 and unmounts it. It also checks
+that a wrong signer or a corrupt data block leaves no bundle mounted. The
+test has no update slots, physical disks, network or signing keys in the
+guest and does not call `install`.
+
+In the 256 MiB mount test, the stock kernel refused the authentic bundle at
+`/dev/loop-control`; the lab kernel mounted it and reported 140,048 KiB
+MemAvailable after the checks. This is a single measurement in the RAM-only
+fixture, not an installed image's memory requirement.
+
+The rebuilt lab kernel was also exercised separately in the native 256 MiB
+OVMF A/B fixture, booting entirely from its GPT disk. The signed-stage and
+trial harness checked the inactive-slot bytes, a B-only panic and automatic
+reboot to A, and preservation of the existing state. That harness stages
+with Nasfloe's test machinery, **not** with RAUC. These tests validate the
+kernel and bundle path separately; they do not prove that RAUC can stage a
+real Nasfloe update or safely change the boot choice.
+
 Before considering a new update command:
 
 1. Verify the target can accept a test-signed verity bundle offline and

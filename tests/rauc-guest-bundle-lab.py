@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Verify file bundles with Buildroot RAUC inside a diskless QEMU guest."""
+"""Verify or mount signed bundles with Buildroot RAUC inside diskless QEMU."""
 import argparse
 import gzip
 import hashlib
@@ -39,6 +39,62 @@ echo NASFLOE_RAUC_GUEST_UNTRUSTED
 reject trusted.pem tampered.raucb damaged 'bundle payload is corrupted'
 echo NASFLOE_RAUC_GUEST_DAMAGED
 awk '/^MemTotal:|^MemAvailable:/ { print }' /proc/meminfo
+"""
+
+
+MOUNT_INIT = r"""#!/bin/sh
+set -eu
+export PATH=/fixture/bin:/bin:/sbin:/usr/bin:/usr/sbin LC_ALL=C
+trap 'poweroff -f' EXIT
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+cd /fixture
+mnt=/fixture/mount/bundle
+run() {
+    LD_LIBRARY_PATH=/fixture/lib /fixture/bin/rauc \
+        --conf /fixture/mount.conf --mount /fixture/mount "$@"
+}
+assert_unmounted() {
+    awk -v path="$mnt" '$2 == path { found=1 } END { exit found }' /proc/mounts
+    [ ! -e "$mnt/payload.img" ]
+}
+run --version
+# Reject the invalid trust chain before allowing any bundle mount.
+if run --keyring unrelated.pem mount good.raucb >wrong.log 2>&1; then
+    exit 1
+fi
+cat wrong.log
+grep -iq 'signature verification failed' wrong.log
+assert_unmounted
+echo NASFLOE_RAUC_MOUNT_UNTRUSTED
+
+# Require the real kernel mapping and read-only filesystem, not an extraction.
+run --keyring trusted.pem mount good.raucb
+awk -v path="$mnt" '$2 == path && $1 ~ /^\/dev\/dm-[0-9]+$/ &&
+    $3 == "squashfs" && $4 ~ /(^|,)ro(,|$)/ { found=1 }
+    END { exit !found }' /proc/mounts
+(cd "$mnt" && sha256sum -c /fixture/mount.sha256)
+umount "$mnt"
+assert_unmounted
+echo NASFLOE_RAUC_MOUNT_TRUSTED
+
+# Corruption is rejected by the kernel verity precheck; no filesystem may stay mounted.
+if run --keyring trusted.pem mount tampered.raucb >damaged.log 2>&1; then
+    exit 1
+fi
+cat damaged.log
+dmesg | grep -E 'device-mapper: verity: .*corrupted'
+assert_unmounted
+echo NASFLOE_RAUC_MOUNT_DAMAGED
+awk '/^MemTotal:|^MemAvailable:/ { print }' /proc/meminfo
+"""
+
+MOUNT_CONFIG = b"""[system]
+compatible=nasfloe-rauc-guest-fixture
+bootloader=noop
+bundle-formats=verity
+perform-pre-check=true
 """
 
 
@@ -85,7 +141,8 @@ def prepare(work, rauc, openssl):
         "[update]\ncompatible=nasfloe-rauc-guest-fixture\nversion=1\n[bundle]\nformat=verity\n"
         "[image.rootfs]\nfilename=payload.img\n", encoding="ascii")
     subprocess.run([rauc, "bundle", "--cert", "trusted.pem", "--key", "trusted.key",
-                    "contents", "good.raucb"], check=True, cwd=work, timeout=60)
+                    "--signing-keyring", "trusted.pem", "contents", "good.raucb"],
+                   check=True, cwd=work, timeout=60)
     good = (work / "good.raucb").read_bytes()
     if good[:4] != b"hsqs" or len(good) <= 8192:
         raise ValueError("expected a SquashFS verity bundle")
@@ -106,6 +163,8 @@ def main():
     p.add_argument("--readelf", default="readelf")
     p.add_argument("--qemu", default="qemu-system-x86_64")
     p.add_argument("--bios", type=Path)
+    p.add_argument("--verify-mount", action="store_true",
+                   help="exercise kernel dm-verity and SquashFS; requires the RAUC lab kernel")
     args = p.parse_args()
     tools = [shutil.which(x) for x in (args.host_rauc, args.openssl, args.readelf, args.qemu)]
     if not all(tools):
@@ -117,8 +176,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nasfloe-rauc-guest-") as tmp:
         work = Path(tmp)
         fixture = prepare(work, rauc, openssl)
+        init = MOUNT_INIT if args.verify_mount else INIT
+        if args.verify_mount:
+            fixture["mount.conf"] = MOUNT_CONFIG
+            fixture["mount.sha256"] = fixture["payload.sha256"].replace(b"good/payload.img", b"payload.img")
         entries = [("fixture", b"", 0o040755), ("fixture/bin", b"", 0o040755),
-                   ("fixture/lib", b"", 0o040755), ("rauc-guest-init", INIT.encode(), 0o100755)]
+                   ("fixture/lib", b"", 0o040755), ("rauc-guest-init", init.encode(), 0o100755)]
         entries += [("fixture/" + name, data, 0o100444) for name, data in fixture.items()]
         runtime = list(target_items(args.target, readelf))
         entries += runtime
@@ -136,11 +199,18 @@ def main():
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 errors="replace", encoding="utf-8", timeout=120)
         log = result.stdout
-        tags = re.findall(r"^NASFLOE_RAUC_GUEST_([A-Z]+)$", log, re.MULTILINE)
-        if (result.returncode or tags != ["TRUSTED", "UNTRUSTED", "DAMAGED"]
+        mode = "MOUNT" if args.verify_mount else "GUEST"
+        tags = re.findall(rf"^NASFLOE_RAUC_{mode}_([A-Z]+)$", log, re.MULTILINE)
+        expected = ["UNTRUSTED", "TRUSTED", "DAMAGED"] if args.verify_mount else [
+            "TRUSTED", "UNTRUSTED", "DAMAGED"
+        ]
+        if (result.returncode or tags != expected
                 or not re.search(r"^rauc 1\.13(?:\s|$)", log, re.MULTILINE)):
             raise RuntimeError(log)
-        print("Verified trusted bytes, unrelated trust rejection, and damaged payload rejection")
+        if args.verify_mount:
+            print("Verified read-only dm-verity/SquashFS bytes, unmount, and trust/corruption rejection")
+        else:
+            print("Verified trusted bytes, unrelated trust rejection, and damaged payload rejection")
         print(f"Buildroot tool and library bytes: {sum(len(data) for _, data, _ in runtime)}")
         print(f"Compressed fixture addition: {initrd.stat().st_size - args.rootfs.stat().st_size} bytes")
         print("\n".join(re.findall(r"^(?:rauc 1\.13[^\n]*|Mem(?:Total|Available):[^\n]+)$", log, re.MULTILINE)))
