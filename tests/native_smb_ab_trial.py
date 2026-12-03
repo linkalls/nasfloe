@@ -55,10 +55,11 @@ def boot(command, required, forbidden, final, once=()):
     return log
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False):
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
-            or (retry_ack is not None and (not once_only or verify_counter))):
+            or (retry_ack is not None and (not once_only or verify_counter))
+            or (settings_migration and retry_ack is None)):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -118,7 +119,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
 
     a_counter = (b"NASFLOE_NATIVE_POLICY_COUNTER=1",) if verify_counter else ()
 
-    def good_boot(label, floor=None):
+    def good_boot(label, floor=None, extra=()):
         markers = a_counter
         if floor is not None:
             if not verify_counter or floor not in (1, 2):
@@ -130,7 +131,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             forbidden += (b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STOCK_FAILED",
                           b"NASFLOE_STATE_FAILED")
         before = digest(disk)
-        boot(command, (PRIOR, a, ro_root, same_state) + markers + (LOGIN,), forbidden, LOGIN)
+        boot(command, (PRIOR, a, ro_root, same_state) + extra + markers + (LOGIN,), forbidden, LOGIN)
         if digest(disk) != before:
             raise RuntimeError(f"{label} changed the disk")
         print(f"NASFLOE_NATIVE_TRIAL_A_OK {label}", flush=True)
@@ -249,7 +250,8 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                 exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                                arm, verify_consumed, good_boot, b, b_uuid, ro_root,
                                same_state, state_uuid, ready_release, retry_ack,
-                               preserve_retry_settings=True)
+                               preserve_retry_settings=True,
+                               settings_migration=settings_migration)
                 print(f"NASFLOE_NATIVE_RETRIED_B_ACK_OK bus={bus} ram_mib={memory}", flush=True)
             if digest(source) != baseline:
                 raise RuntimeError("one-shot trial changed its staged input")

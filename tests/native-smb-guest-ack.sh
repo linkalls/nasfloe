@@ -68,6 +68,22 @@ umount "$point" || fail unmount
 mount -t ext4 -o rw,nodev,nosuid,noexec "$dev" "$point" || fail readonly-transition
 trap 'umount "$point" || echo NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED' EXIT
 umask 077
+# Optional fixture transition. The old database is never a write target.
+# The new database is committed on a per-schema copy before boot-good.
+if grep -qw nasfloe_guest_ack_schema=1 /proc/cmdline; then
+    [ ! -e "$point/settings-v2.db" ] && [ ! -L "$point/settings-v2.db" ] ||
+        fail settings-v2-exists
+    /opt/nasfloe-settings-fixture stage || fail migrate
+    sync
+    if grep -qw nasfloe_guest_ack_schema_cut=temporary /proc/cmdline; then
+        echo NASFLOE_NATIVE_SETTINGS_COPY_SYNCED
+        while :; do sleep 1; done
+    fi
+    mv "$point/settings-v2.tmp" "$point/settings-v2.db" || fail publish-settings
+    sync
+    /opt/nasfloe-settings-fixture check-v2 || fail readback-settings
+    echo NASFLOE_NATIVE_SETTINGS_V2_SYNCED
+fi
 [ ! -e "$point/boot-good.env" ] && [ ! -L "$point/boot-good.env" ] ||
     fail already-present
 (set -C; cat /etc/nasfloe-native-test-good-env >"$point/boot-good.tmp") || fail create

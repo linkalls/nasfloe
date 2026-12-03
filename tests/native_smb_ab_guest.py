@@ -3,8 +3,10 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
 
 from fixture_gpt import inspect_native_ab
 from native_smb_ab_ready import PROMOTED, READONLY, SLOT_B, STOCK, check_health, promoted_entry
@@ -16,6 +18,11 @@ WATCHDOG = b"NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_ARMED"
 PUBLISHED_SYNCED = b"NASFLOE_NATIVE_GUEST_ACK_PUBLISHED_SYNCED"
 REJECTED = b"NASFLOE_NATIVE_GUEST_ACK_REJECTED"
 SETTINGS = b"schema=1\nname=native-guest-ack-test\n"
+COPY_SYNCED = b"NASFLOE_NATIVE_SETTINGS_COPY_SYNCED"
+V2_SYNCED = b"NASFLOE_NATIVE_SETTINGS_V2_SYNCED"
+READ_V1 = b"NASFLOE_NATIVE_SETTINGS_V1_READABLE"
+READ_V2 = b"NASFLOE_NATIVE_SETTINGS_V2_READABLE"
+
 
 
 def env_block(release):
@@ -104,7 +111,7 @@ def watchdog_reboot(command, work, sequence):
 def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                    arm, verify_consumed, good_boot, b, b_uuid, ro_root, same_state,
                    state_uuid, release, confirmation, *, verify_counter=False,
-                   preserve_retry_settings=False):
+                   preserve_retry_settings=False, settings_migration=False):
     start, length = parts[2][:2]
     state = work / "guest-state.ext4"
     debugfs = build / "host/sbin/debugfs"
@@ -136,6 +143,18 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     settings = work / "fixture-settings.conf"
     settings.write_bytes(SETTINGS)
     tool(debugfs, "-w", "-R", f"write {settings} /settings.conf", state)
+    v1 = work / "settings-v1.db"
+    if settings_migration:
+        # The old OS reads an actual SQLite database with an incompatible
+        # v1 table/column layout. Seed only the extracted lab state image.
+        with closing(sqlite3.connect(v1)) as handle:
+            handle.executescript("""
+                CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO settings VALUES ('volume_label','keep-me'),('sharing_mode','read-only');
+                PRAGMA user_version=1;
+            """)
+            handle.commit()
+        tool(debugfs, "-w", "-R", f"write {v1} /settings-v1.db", state)
     tool(e2fsck, "-fn", state)
     before = state.read_bytes()
     if len(before) != length:
@@ -173,6 +192,26 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     def read_file(name):
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
+
+    def check_schema(expected):
+        if not settings_migration:
+            return
+        if read_file("settings-v1.db") != v1.read_bytes():
+            raise RuntimeError("original SQLite database bytes changed")
+        published = read_file("settings-v2.db")
+        temporary = read_file("settings-v2.tmp")
+        if (bool(temporary), bool(published)) != (expected == "tmp", expected == "v2"):
+            raise RuntimeError(f"unexpected migrated database state: {expected}")
+        if expected == "none":
+            return
+        copy = work / "readback-v2.db"
+        copy.write_bytes(temporary or published)
+        with closing(sqlite3.connect(copy.as_uri() + "?immutable=1", uri=True)) as handle:
+            if (handle.execute("PRAGMA user_version").fetchone() != (2,) or
+                handle.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or
+                handle.execute("SELECT id, setting_value FROM config ORDER BY id").fetchall() !=
+                    [("sharing_mode", "read-only"), ("volume_label", "keep-me")]):
+                raise RuntimeError("bad SQLite v2 migration")
 
     def check_retry_settings():
         if preserve_retry_settings and read_file("fixture-settings") != b"volume_label=keep-me\n":
@@ -225,18 +264,41 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     good_boot("guest-watchdog-cold")
     print("NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_OK rollback=A esp_flag_only=true", flush=True)
 
+    # First cut within the migration itself, before even naming the v2
+    # database. A must actually query v1 and must not change the disk.
+    schema_setup = " nasfloe_guest_ack_schema=1" if settings_migration else ""
+    migrated = (V2_SYNCED,) if settings_migration else ()
+    old_read = (READ_V1,) if settings_migration else ()
+    new_read = (READ_V2,) if settings_migration else ()
+    if settings_migration:
+        install_config(0, init=f"{acknowledge}{schema_setup} nasfloe_guest_ack_schema_cut=temporary",
+                       promotion=loader)
+        restore_state_fixture()
+        expected = arm()
+        boot(command, (TRIAL, b, ro_root, same_state, SLOT_B, COPY_SYNCED),
+             (V2_SYNCED, ACK, REJECTED, PANIC, PROMOTED, LOGIN), COPY_SYNCED,
+             once=(TRIAL, COPY_SYNCED))
+        snapshot_state(expected)
+        check_schema("tmp")
+        if read_file("boot-good.env") or read_file("boot-good.tmp"):
+            raise RuntimeError("pre-publication cut wrote a boot acknowledgement")
+        good_boot("guest-settings-copy-cut", extra=old_read)
+        print("NASFLOE_NATIVE_SETTINGS_COPY_CUT_OK rollback=A v1_byte_identical=true",
+              flush=True)
+
     # Deliberately cut power after the guest syncs the temporary file.
     # No host rearm, filesystem repair or promotion before the next boot.
-    install_config(0, init=f"{acknowledge} nasfloe_guest_ack_cut=before-rename",
+    install_config(0, init=f"{acknowledge}{schema_setup} nasfloe_guest_ack_cut=before-rename",
                    promotion=loader)
     restore_state_fixture()
     expected = arm()
-    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, TEMP_SYNCED),
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B) + migrated + (TEMP_SYNCED,),
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN), TEMP_SYNCED, once=(TRIAL, TEMP_SYNCED))
     snapshot_state(expected)
     check_retry_settings()
     cut_disk = digest(disk)
-    good_boot("guest-cut-before-rename", floor=1 if verify_counter else None)
+    check_schema("v2")
+    good_boot("guest-cut-before-rename", floor=1 if verify_counter else None, extra=old_read)
     if digest(disk) != cut_disk:
         raise RuntimeError("rollback boot changed the interrupted disk")
     # Inspect the exact state A saw (ro,noload), then allow ext4 recovery
@@ -254,14 +316,15 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         raise RuntimeError("recovery of state copy lost settings or published a record")
     if digest(disk) != cut_disk:
         raise RuntimeError("state-copy recovery changed the interrupted disk")
+    check_schema("v2")
     print("NASFLOE_NATIVE_GUEST_ACK_POWER_CUT_OK rollback=A state_only=true", flush=True)
 
     # Start the successful case from the exact pristine test state again,
     # not from the interrupted disk's journal or leftover temporary entry.
-    install_config(0, init=acknowledge, promotion=loader)
+    install_config(0, init=acknowledge + schema_setup, promotion=loader)
     restore_state_fixture()
     expected = arm()
-    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, ACK, LOGIN),
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B) + migrated + (ACK, LOGIN),
          (REJECTED, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED,
           b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
          LOGIN, once=(TRIAL, ACK))
@@ -274,11 +337,12 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     if b"boot-good.tmp" in subprocess.check_output([debugfs, "-R", "ls -l /", state],
                                                  timeout=20):
         raise RuntimeError("temporary guest acknowledgement survived")
+    check_schema("v2")
     promoted = digest(disk)
     # GRUB consumes the guest record on the next boot, no host edit. The
     # promoted B boot command has no writer token and must change no bytes.
     for _ in range(2):
-        check_health(boot, command, b, ro_root, same_state, release, promoted=True)
+        check_health(boot, command, b, ro_root, same_state, release, promoted=True, extra=new_read)
         if digest(disk) != promoted:
             raise RuntimeError("normal B reboot changed the fixture")
     print("NASFLOE_NATIVE_GUEST_ACK_OK state_only=true cold_boots=2", flush=True)
@@ -286,11 +350,11 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
 
     # Contrast the earlier boundary with a fresh trial whose rename and
     # second sync have finished, but whose mount has not closed.
-    install_config(0, init=f"{acknowledge} nasfloe_guest_ack_cut=after-sync",
+    install_config(0, init=f"{acknowledge}{schema_setup} nasfloe_guest_ack_cut=after-sync",
                    promotion=loader)
     restore_state_fixture()
     expected = arm()
-    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, PUBLISHED_SYNCED),
+    boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B) + migrated + (PUBLISHED_SYNCED,),
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN, TEMP_SYNCED), PUBLISHED_SYNCED,
          once=(TRIAL, PUBLISHED_SYNCED))
     snapshot_state(expected)
@@ -302,11 +366,16 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     if b"boot-good.tmp" in names:
         raise RuntimeError("temporary record survives in interrupted committed state")
     for _ in range(2):
-        check_health(boot, command, b, ro_root, same_state, release, promoted=True)
+        check_health(boot, command, b, ro_root, same_state, release, promoted=True, extra=new_read)
         if digest(disk) != cut_disk:
             raise RuntimeError("post-sync cold boot changed the interrupted disk")
     print("NASFLOE_NATIVE_GUEST_ACK_POST_SYNC_CUT_OK selected=B cold_boots=2 state_only=true",
           flush=True)
+
+    check_schema("v2")
+    if settings_migration:
+        print("NASFLOE_NATIVE_SETTINGS_MIGRATION_OK rollback=A promoted=B v1_byte_identical=true",
+              flush=True)
 
     if verify_counter:
         # Select A with the already-taken test boot route; do not alter

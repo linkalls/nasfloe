@@ -719,6 +719,22 @@ each bus at 256 MiB. The mutable state and boot policy here belong only
 to the test disk; a production promotion path or release floor is not
 established by this test.
 
+Add `--settings-migration` to the preceding 256 MiB retry/acknowledgement
+fixture to exercise SQLite configuration compatibility. The helper uses
+the pinned Buildroot host SQLite source compiled for the guest, and is
+injected only into the two disposable slots. A uses a version 1 database;
+B commits an incompatible schema (renamed table and columns) in a separate
+copy, never replacing A's database. The test cuts power after syncing the
+temporary version 2 copy but before publishing it, and again after
+publishing it but before publishing the boot acknowledgement. In both
+cases A boots read-only and queries the same original values through the
+version 1 schema; the harness compares the exact original database bytes.
+A durable acknowledgement instead selects B, which reads version 2 on
+two cold boots even when the VM was cut after its acknowledgement sync.
+This tests the ordering and isolation pattern, not a shipped SQLite
+schema, production migration, live-traffic consistency, or an automatic
+downgrade of settings edited later under B.
+
 This chain is also exercised with `--ram 160` on SATA and VirtIO.
 The same packaged image and OVMF configuration reached stock login
 at 160, 192 and 256 MiB, but EFI failed to decompress the kernel

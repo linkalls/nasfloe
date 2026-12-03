@@ -31,7 +31,7 @@ def install_observer(debugfs, target, source, destination):
         raise RuntimeError(f"candidate observer readback failed: {destination}")
 
 
-def make_signed_media(stage, candidate, build, debugfs, *, trial=False, ack=None):
+def make_signed_media(stage, candidate, build, debugfs, *, trial=False, ack=None, schema_probe=None):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -56,6 +56,8 @@ def make_signed_media(stage, candidate, build, debugfs, *, trial=False, ack=None
             install_observer(debugfs, target, source, destination)
         install_observer(debugfs, target, HERE / "native-smb-ab-trial-watchdog.sh",
                          "/etc/init.d/S99zzretrywatchdog")
+    if schema_probe is not None:
+        install_observer(debugfs, target, schema_probe, "/opt/nasfloe-settings-fixture")
     if ack is not None:
         from native_smb_ab_guest import install_guest
 
@@ -126,7 +128,11 @@ def main():
                         help="boot the retried B once using a disposable test loader")
     parser.add_argument("--ack-after-retry", action="store_true",
                         help="verify a disposable durable acknowledgement after retry")
+    parser.add_argument("--settings-migration", action="store_true",
+                        help="exercise a separate SQLite trial settings copy")
     cfg = parser.parse_args()
+    if cfg.settings_migration and not cfg.ack_after_retry:
+        parser.error("--settings-migration requires --ack-after-retry")
     if cfg.ack_after_retry and not cfg.trial_after_retry:
         parser.error("--ack-after-retry requires --trial-after-retry")
     if cfg.trial_after_retry and not cfg.retry:
@@ -172,6 +178,17 @@ def main():
         del data
         debugfs = build / "host/sbin/debugfs"
         added = [(binary, "/opt/nasfloe-signed-writer" if cfg.signed else "/opt/nasfloe-held-write")]
+        schema_probe = None
+        if cfg.settings_migration:
+            # Reuse the pinned Buildroot host package's source, not its
+            # host executable or libraries. No production dependency.
+            amalgamation, = build.glob("build/host-sqlite-*/sqlite3.c")
+            schema_probe = stage / "settings-probe"
+            subprocess.run([*cc, "-std=c11", "-Os", "-static", "-DSQLITE_THREADSAFE=0",
+                            "-DSQLITE_OMIT_LOAD_EXTENSION", "-I", amalgamation.parent,
+                            HERE / "native-smb-settings-fixture.c", amalgamation,
+                            "-o", schema_probe, "-lm"], check=True, timeout=120)
+            install_observer(debugfs, fs, schema_probe, "/opt/nasfloe-settings-fixture")
         for source, target in (*added,
             (HERE / "native-smb-state-observer.sh", "/etc/init.d/S97stateobserver"),
             (HERE / "native-smb-stock-observer.sh", "/etc/init.d/S98stockobserver"),
@@ -212,7 +229,7 @@ def main():
                 raise RuntimeError("truncated candidate slot")
             old_candidate = candidate
             media, policy, candidate = make_signed_media(stage, candidate, build, debugfs,
-                                                             trial=cfg.trial_after_retry, ack=ack)
+                                                             trial=cfg.trial_after_retry, ack=ack, schema_probe=schema_probe)
             span = b_size // 2
             if old_candidate[:span] == candidate[:span] or old_candidate[span:] == candidate[span:]:
                 raise RuntimeError("candidate must differ in both halves")
@@ -282,7 +299,8 @@ def main():
                 raise RuntimeError("state UUID changed after signing")
             exercise_trial(HERE.parent, stage, disk, build, settings[0], vars_file,
                            state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus, memory=cfg.ram,
-                           retry_ack=ack[0] if ack is not None else None)
+                           retry_ack=ack[0] if ack is not None else None,
+                           settings_migration=cfg.settings_migration)
 
         def retry_valid(disk, vars_file):
             # Require a fresh signed staging run, not merely the

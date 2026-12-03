@@ -54,6 +54,16 @@ if [ "$slot" = A ] && printf '%s\n' "$status" | grep -qx 'inactive_slot_observat
         break
     done
 fi
+# Read each schema with the reader for the booted fixture slot.
+if [ -x /opt/nasfloe-settings-fixture ] && [ -f "$state/settings-v1.db" ]; then
+    if [ "$slot" = A ]; then
+        /opt/nasfloe-settings-fixture check-v1
+        echo NASFLOE_NATIVE_SETTINGS_V1_READABLE
+    elif [ -f "$state/settings-v2.db" ]; then
+        /opt/nasfloe-settings-fixture check-v2
+        echo NASFLOE_NATIVE_SETTINGS_V2_READABLE
+    fi
+fi
 if [ -f /etc/nasfloe-native-test-release ]; then
     if [ "$(cat /etc/nasfloe-native-test-release)" = nasfloe-native-signed-guest-2 ]; then
         [ "$slot" = B ]
