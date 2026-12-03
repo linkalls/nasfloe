@@ -33,6 +33,28 @@ def make_signed_media(stage, candidate, build, debugfs):
     subprocess.run([debugfs, "-w", "-R",
                     f"write {release_marker} /etc/nasfloe-signed-guest-marker",
                     payload / "payload"], check=True, timeout=20)
+    # The new file changes allocated metadata in the first half. Also
+    # distinguish the tail without changing any ext4 allocation metadata.
+    info = subprocess.check_output([debugfs, "-R", "stats", payload / "payload"],
+                                   text=True, timeout=20)
+    block_size = int(next(line.split(":", 1)[1] for line in info.splitlines()
+                          if line.startswith("Block size:")))
+    block = 78 * 1024**2 // block_size
+    with (payload / "payload").open("r+b") as stream:
+        for index in range(block, block + 32):
+            result = subprocess.check_output(
+                [debugfs, "-R", f"testb {index}", payload / "payload"],
+                text=True, timeout=20)
+            if result.strip() == f"Block {index} not in use":
+                stream.seek(index * block_size)
+                previous = stream.read(block_size)
+                if len(previous) != block_size:
+                    raise RuntimeError("truncated unused candidate block")
+                stream.seek(index * block_size)
+                stream.write(bytes(value ^ 0xff for value in previous))
+                break
+        else:
+            raise RuntimeError("no spare block in candidate test range")
     subprocess.run([debugfs.with_name("e2fsck"), "-fn", payload / "payload"],
                    check=True, timeout=20)
     candidate = (payload / "payload").read_bytes()
@@ -57,7 +79,11 @@ def main():
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--bus", choices=("virtio", "sata"), default="virtio")
     parser.add_argument("--signed", action="store_true", help="test signed full-slot staging")
+    parser.add_argument("--power-cut", action="store_true",
+                        help="stop the VM midway through a signed staging write and reboot")
     cfg = parser.parse_args()
+    if cfg.power_cut and not cfg.signed:
+        parser.error("--power-cut requires --signed")
     build = cfg.build.resolve()
     image = build / "images/nasfloe-native-smb-x86_64-uefi-ab.img"
     ops = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))
@@ -115,27 +141,84 @@ def main():
                 candidate = stream.read(b_size)
             if len(candidate) != b_size:
                 raise RuntimeError("truncated candidate slot")
+            old_candidate = candidate
             media, policy, candidate = make_signed_media(stage, candidate, build, debugfs)
+            span = b_size // 2
+            if old_candidate[:span] == candidate[:span] or old_candidate[span:] == candidate[span:]:
+                raise RuntimeError("candidate must differ in both halves")
+            del old_candidate
             subprocess.run([debugfs, "-w", "-R", f"write {policy} /etc/nasfloe-update-policy", fs],
                            check=True, timeout=20)
             change = (b_start, candidate)
             guest_notice = b"NASFLOE_NATIVE_SIGNED_GUEST_COPY_OK bytes=83886080"
+        state_digest = parts[2][3]
+        if cfg.power_cut:
+            # Seed only the private test disk, then require the guest to
+            # read these bytes both before interruption and after recovery.
+            state_start, state_size, *_ = parts[2]
+            state_fs = stage / "state.ext4"
+            with trial.open("rb") as stream:
+                stream.seek(state_start)
+                state_bytes = stream.read(state_size)
+            if len(state_bytes) != state_size:
+                raise RuntimeError("truncated settings partition in test fixture")
+            state_fs.write_bytes(state_bytes)
+            settings_file = stage / "fixture-settings"
+            settings_file.write_text("volume_label=keep-me\n")
+            target = "/fixture-settings"
+            subprocess.run([debugfs, "-w", "-R", f"write {settings_file} {target}",
+                            state_fs], check=True, timeout=20)
+            if subprocess.check_output([debugfs, "-R", f"cat {target}", state_fs],
+                                       timeout=20) != settings_file.read_bytes():
+                raise RuntimeError("settings sentinel was not installed")
+            subprocess.run([debugfs.with_name("e2fsck"), "-fn", state_fs],
+                           check=True, timeout=20)
+            state_bytes = state_fs.read_bytes()
+            if len(state_bytes) != state_size:
+                raise RuntimeError("settings fixture changed size")
+            with trial.open("r+b") as out:
+                out.seek(state_start)
+                if out.write(state_bytes) != state_size:
+                    raise RuntimeError("short settings fixture write")
+            state_digest = hashlib.sha256(state_bytes).digest()
+            marker = stage / "cut"
+            marker.write_text("power-cut-test-only\n")
+            target = "/etc/nasfloe-test-power-cut"
+            subprocess.run([debugfs, "-w", "-R", f"write {marker} {target}", fs],
+                           check=True, timeout=20)
+            if subprocess.check_output([debugfs, "-R", f"cat {target}", fs],
+                                       timeout=20) != marker.read_bytes():
+                raise RuntimeError("power cut control was not installed")
+            change = (b_start, candidate[:span])
+            guest_notice = b"NASFLOE_NATIVE_SIGNED_GUEST_CUT_READY bytes=41943040"
+
+        def recovery(interrupted, interrupted_vars):
+            # The only verified image that can be rebooted here is the exact
+            # image retained in boot()'s private directory after its own kill.
+            boot(qemu, interrupted, settings[0], interrupted_vars, *settings[2:],
+                 True, state_check="mounted",
+                 slot="A", partuuid=str(a_guid),
+                 fixture_log=b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA")
+
         subprocess.run([debugfs.with_name("e2fsck"), "-fn", fs], check=True, timeout=20)
         data = fs.read_bytes()
         if len(data) != a_size:
             raise RuntimeError("instrumented A extent changed size")
+        a_digest = hashlib.sha256(data).digest()
         with trial.open("r+b") as out:
             out.seek(a_start)
             if out.write(data) != a_size:
                 raise RuntimeError("short private fixture write")
         del data
         new_id, observed = inspect_native_ab(trial)
-        if new_id != disk_id or observed[1][:3] != parts[1][:3] or observed[0] != parts[0] or observed[2:] != parts[2:]:
+        expected_parts = (parts[0], (*parts[1][:3], a_digest),
+                          (*parts[2][:3], state_digest), parts[3])
+        if new_id != disk_id or tuple(observed) != expected_parts:
             raise RuntimeError("fixture installation modified another partition")
         boot(qemu, trial, *settings, True, state_check="mounted", slot="A",
              partuuid=str(a_guid), fixture_change=change, fixture_media=media,
-             fixture_log=guest_notice)
-        if cfg.signed:
+             fixture_log=guest_notice, after_power_cut=recovery if cfg.power_cut else None)
+        if cfg.signed and not cfg.power_cut:
             # The guest copy disappears on return from boot(). Instrument the
             # pristine host fixture separately for the signature rejection run.
             reject = stage / "reject"

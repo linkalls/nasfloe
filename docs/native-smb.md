@@ -637,3 +637,17 @@ The harness compares every guest disk byte to the expected result and
 verifies the source medium is unchanged. A separate boot with the wrong
 signature must not modify either disk. This is test-only staging, not
 boot selection, power-loss recovery or a production apply path.
+
+Add `--power-cut` together with `--signed` to stop only the test's
+own QEMU process after the guest has synced and read back the first
+40 MiB, while the writer still holds the inactive slot open. The
+signed candidate differs from the baseline both before and after the
+cut point. The host requires the prefix to match and every other byte
+to remain unchanged. It then reboots the exact interrupted disk
+without candidate media and checks that slot A reaches locked login,
+no write resumes, and the whole disk is unchanged during recovery. A
+fixture settings file must be readable before and after the cut.
+Run with both `--bus sata` and `--bus virtio`. This tests a cut at one
+known flush boundary, not torn sectors, physical power failure, a
+production update command, or retry and promotion of the interrupted
+candidate.

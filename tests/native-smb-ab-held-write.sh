@@ -24,12 +24,22 @@ mkdir /run/nasfloe-claim-fixture
 dev=$(cat "$found/dev")
 seq=$(cat "${root_sys%/*}/diskseq")
 if [ -x /opt/nasfloe-signed-writer ]; then
+    if [ -f /etc/nasfloe-test-power-cut ]; then
+        [ "$(cat /run/nasfloe-state/fixture-settings)" = volume_label=keep-me ]
+    fi
     media=
     for serial in /sys/class/block/*/serial; do
         [ -f "$serial" ] && [ "$(cat "$serial")" = NASFLOE_TEST_PAYLOAD ] || continue
         [ -z "$media" ]
         media=${serial%/*}
     done
+    if [ -z "$media" ] && [ -f /etc/nasfloe-test-power-cut ]; then
+        rmdir /run/nasfloe-claim-fixture
+        [ "$(nasfloe-update-status)" = "$status" ]
+        echo NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA
+        trap - EXIT
+        exit 0
+    fi
     [ -n "$media" ]
     [ "$(cat "$media/ro")" = 1 ]
     [ "$(readlink -f "$media")" != "${root_sys%/*}" ]
@@ -45,8 +55,12 @@ if [ -x /opt/nasfloe-signed-writer ]; then
         grep -qx 'rejected: invalid signature' /run/nasfloe-test-rejection
         echo NASFLOE_NATIVE_SIGNED_GUEST_REFUSED
     else
+        set --
+        if [ -f /etc/nasfloe-test-power-cut ]; then
+            set -- --power-cut
+        fi
         /opt/nasfloe-signed-writer "$sibling" "$dev" "$seq" \
-            /run/nasfloe-candidate/manifest "$sig" /run/nasfloe-candidate/payload
+            /run/nasfloe-candidate/manifest "$sig" /run/nasfloe-candidate/payload "$@"
     fi
     umount /run/nasfloe-candidate
     rmdir /run/nasfloe-candidate

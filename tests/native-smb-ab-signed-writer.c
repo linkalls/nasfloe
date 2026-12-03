@@ -28,7 +28,7 @@ static void copy_to_slot(int input, int slot, uint64_t size)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 7);
+    CHECK(argc == 7 || (argc == 8 && strcmp(argv[7], "--power-cut") == 0));
     const char *target = argv[1], *mountpoint = "/run/nasfloe-claim-fixture";
     uint8_t key[ED25519_KEY_SIZE];
     uint64_t size, payload_size;
@@ -53,6 +53,14 @@ int main(int argc, char **argv)
     CHECK(strcmp(dev, argv[2]) == 0 && strcmp(seq, argv[3]) == 0);
     CHECK(mount(target, mountpoint, "ext4", MS_RDONLY, "noload") == -1 && errno == EBUSY);
 
+    if (argc == 8) {
+        copy_to_slot(input, fd, size / 2);
+        CHECK(printf("NASFLOE_NATIVE_SIGNED_GUEST_CUT_READY bytes=%" PRIu64 "\n", size / 2) > 0);
+        CHECK(fflush(stdout) == 0);
+        /* Hold the exclusive claim until the harness kills its VM. */
+        for (;;)
+            pause();
+    }
     copy_to_slot(input, fd, size);
     CHECK(close(input) == 0 && close(fd) == 0);
     printf("NASFLOE_NATIVE_SIGNED_GUEST_COPY_OK bytes=%" PRIu64 "\n", size);

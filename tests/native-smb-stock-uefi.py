@@ -16,7 +16,7 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -26,6 +26,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         if fixture_change is not None or fixture_media is not None:
             if not observer or slot != "A" or state_check != "mounted" or no_boot or not fixture_log:
                 raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
+        if after_power_cut is not None and (fixture_change is None or fixture_media is None):
+            raise ValueError("power cut requires an expected write and read-only input")
         args = [
             qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
             "-nodefaults", "-display", "none", "-serial", "stdio",
@@ -54,6 +56,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                      "-device", "virtio-blk-pci,drive=payload,serial=NASFLOE_TEST_PAYLOAD"]
         log = bytearray()
         state = 0
+        cut = False
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
             try:
@@ -70,6 +73,11 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                         if len(log) > 4 * 1024 * 1024 or b"Failed to boot both default and fallback entries" in log:
                             break
                         if no_boot and b"Nasfloe native A/B: no bootable kernel on the boot disk" in log:
+                            break
+                        if after_power_cut is not None and fixture_log + b"\r\n" in log:
+                            proc.kill()
+                            proc.wait(timeout=5)
+                            cut = True
                             break
                         if state == 0 and b"nasfloe login:" in log:
                             proc.stdin.write(b"root\r")
@@ -127,7 +135,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         if not observer:
             forbidden.append(b"NASFLOE_STOCK_OK")
         denied = b"login: bad salt" in log or b"Login incorrect" in log
-        if state != 3 or not denied or not all(item in log for item in expected) or any(
+        outcome = (cut and state == 0) if after_power_cut is not None else (state == 3 and denied)
+        if not outcome or not all(item in log for item in expected) or any(
             item in log for item in forbidden
         ):
             raise SystemExit("Normal readonly boot check failed")
@@ -163,6 +172,12 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             raise SystemExit("Boot changed the source image")
         if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
             raise SystemExit("Boot changed an unrelated disk")
+        if after_power_cut is not None:
+            if b"NASFLOE_NATIVE_SIGNED_GUEST_COPY_OK" in log:
+                raise SystemExit("Writer reported completion before the power cut")
+            after_power_cut(disk, var)
+            print(f"UEFI_NATIVE_POWER_CUT_RECOVERED {bus} {memory}MiB sha256={digest(disk)}")
+            return
         print(f"UEFI_STOCK_OK {bus} {memory}MiB observer={observer} sha256={before}")
 
 
