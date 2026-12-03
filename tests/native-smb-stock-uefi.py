@@ -16,7 +16,7 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None, fixture_retry=None, after_verified=None):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -28,6 +28,12 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                 raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
         if after_power_cut is not None and (fixture_change is None or fixture_media is None):
             raise ValueError("power cut requires an expected write and read-only input")
+        if fixture_retry is not None and (fixture_retry not in ("valid", "invalid")
+                or after_power_cut is not None or fixture_media is None):
+            raise ValueError("retry requires a supported mode, read-only payload and no requested cut")
+        if after_verified is not None and (after_power_cut is not None or no_boot
+                or not observer or slot != "A" or state_check != "mounted" or not fixture_log):
+            raise ValueError("verified continuation requires a completed observed A boot")
         args = [
             qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
             "-nodefaults", "-display", "none", "-serial", "stdio",
@@ -52,8 +58,10 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             media = Path(temp) / "payload.img"
             shutil.copyfile(fixture_media, media)
             media_hash = digest(media)
+            serial = {None: "NASFLOE_TEST_PAYLOAD", "valid": "NASFLOE_TEST_RETRY",
+                      "invalid": "NASFLOE_TEST_BAD"}[fixture_retry]
             args += ["-drive", f"if=none,id=payload,format=raw,readonly=on,file={media}",
-                     "-device", "virtio-blk-pci,drive=payload,serial=NASFLOE_TEST_PAYLOAD"]
+                     "-device", f"virtio-blk-pci,drive=payload,serial={serial}"]
         log = bytearray()
         state = 0
         cut = False
@@ -179,6 +187,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             print(f"UEFI_NATIVE_POWER_CUT_RECOVERED {bus} {memory}MiB sha256={digest(disk)}")
             return
         print(f"UEFI_STOCK_OK {bus} {memory}MiB observer={observer} sha256={before}")
+        if after_verified is not None:
+            after_verified(disk, var)
 
 
 def main():

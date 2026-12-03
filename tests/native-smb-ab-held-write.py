@@ -81,9 +81,13 @@ def main():
     parser.add_argument("--signed", action="store_true", help="test signed full-slot staging")
     parser.add_argument("--power-cut", action="store_true",
                         help="stop the VM midway through a signed staging write and reboot")
+    parser.add_argument("--retry", action="store_true",
+                        help="after power-cut recovery, re-verify and rewrite B from byte zero")
     cfg = parser.parse_args()
     if cfg.power_cut and not cfg.signed:
         parser.error("--power-cut requires --signed")
+    if cfg.retry and not cfg.power_cut:
+        parser.error("--retry requires --power-cut")
     build = cfg.build.resolve()
     image = build / "images/nasfloe-native-smb-x86_64-uefi-ab.img"
     ops = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))
@@ -192,13 +196,28 @@ def main():
             change = (b_start, candidate[:span])
             guest_notice = b"NASFLOE_NATIVE_SIGNED_GUEST_CUT_READY bytes=41943040"
 
+        def boot_stage(disk, vars_file, checkpoint, **kwargs):
+            boot(qemu, disk, settings[0], vars_file, *settings[2:],
+                 True, state_check="mounted", slot="A", partuuid=str(a_guid),
+                 fixture_log=checkpoint, **kwargs)
+
+        def retry_valid(disk, vars_file):
+            # Require a fresh signed staging run, not merely the
+            # remaining suffix. The entire B must match the payload.
+            boot_stage(disk, vars_file, b"NASFLOE_NATIVE_SIGNED_GUEST_RETRY_OK",
+                       fixture_change=(b_start, candidate), fixture_media=media,
+                       fixture_retry="valid")
+
+        def retry_invalid(disk, vars_file):
+            boot_stage(disk, vars_file, b"NASFLOE_NATIVE_SIGNED_GUEST_REFUSED",
+                       fixture_media=media, fixture_retry="invalid", after_verified=retry_valid)
+
         def recovery(interrupted, interrupted_vars):
-            # The only verified image that can be rebooted here is the exact
-            # image retained in boot()'s private directory after its own kill.
-            boot(qemu, interrupted, settings[0], interrupted_vars, *settings[2:],
-                 True, state_check="mounted",
-                 slot="A", partuuid=str(a_guid),
-                 fixture_log=b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA")
+            # Only boot the verified interrupted disk and OVMF vars
+            # retained in boot()'s private directory after its own kill.
+            boot_stage(interrupted, interrupted_vars,
+                       b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA",
+                       after_verified=retry_invalid if cfg.retry else None)
 
         subprocess.run([debugfs.with_name("e2fsck"), "-fn", fs], check=True, timeout=20)
         data = fs.read_bytes()

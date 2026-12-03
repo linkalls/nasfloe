@@ -28,8 +28,18 @@ if [ -x /opt/nasfloe-signed-writer ]; then
         [ "$(cat /run/nasfloe-state/fixture-settings)" = volume_label=keep-me ]
     fi
     media=
+    retry=
     for serial in /sys/class/block/*/serial; do
-        [ -f "$serial" ] && [ "$(cat "$serial")" = NASFLOE_TEST_PAYLOAD ] || continue
+        [ -f "$serial" ] || continue
+        case "$(cat "$serial")" in
+            NASFLOE_TEST_PAYLOAD) ;;
+            NASFLOE_TEST_RETRY|NASFLOE_TEST_BAD)
+                [ -f /etc/nasfloe-test-power-cut ]
+                [ ! -f /etc/nasfloe-test-reject-only ]
+                retry=$(cat "$serial")
+                ;;
+            *) continue ;;
+        esac
         [ -z "$media" ]
         media=${serial%/*}
     done
@@ -46,7 +56,7 @@ if [ -x /opt/nasfloe-signed-writer ]; then
     mkdir /run/nasfloe-candidate
     mount -t ext4 -o ro,noload,nodev,nosuid,noexec "/dev/${media##*/}" /run/nasfloe-candidate
     sig=/run/nasfloe-candidate/signature
-    if [ -f /etc/nasfloe-test-reject-only ]; then
+    if [ -f /etc/nasfloe-test-reject-only ] || [ "$retry" = NASFLOE_TEST_BAD ]; then
         rc=0
         /opt/nasfloe-signed-writer "$sibling" "$dev" "$seq" \
             /run/nasfloe-candidate/manifest /run/nasfloe-candidate/bad-signature \
@@ -56,11 +66,14 @@ if [ -x /opt/nasfloe-signed-writer ]; then
         echo NASFLOE_NATIVE_SIGNED_GUEST_REFUSED
     else
         set --
-        if [ -f /etc/nasfloe-test-power-cut ]; then
+        if [ -f /etc/nasfloe-test-power-cut ] && [ -z "$retry" ]; then
             set -- --power-cut
         fi
         /opt/nasfloe-signed-writer "$sibling" "$dev" "$seq" \
             /run/nasfloe-candidate/manifest "$sig" /run/nasfloe-candidate/payload "$@"
+    fi
+    if [ "$retry" = NASFLOE_TEST_RETRY ]; then
+        echo NASFLOE_NATIVE_SIGNED_GUEST_RETRY_OK
     fi
     umount /run/nasfloe-candidate
     rmdir /run/nasfloe-candidate

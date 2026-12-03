@@ -651,3 +651,12 @@ Run with both `--bus sata` and `--bus virtio`. This tests a cut at one
 known flush boundary, not torn sectors, physical power failure, a
 production update command, or retry and promotion of the interrupted
 candidate.
+
+With `--retry` as well, the harness follows that recovery with two
+explicit attempts. First it reattaches a read-only test medium and
+selects its invalid signature, requiring byte-identical guest disk
+and media afterward. It then supplies the valid signature on a fresh
+boot, requiring a full rewrite from byte zero and exact signed bytes
+across B. Both use copies of the verified disk and firmware state
+from the preceding boot. They do not change production boot selection
+or trial the newly staged system.
