@@ -23,6 +23,36 @@ stage_fixture() {
         [ ! -e "$scratch/mount/bundle/rootfs.ext4" ] || return 1
         run_rauc --keyring "$mnt/$1.pem" install "$mnt/$2.raucb"
     }
+    if [ -f "$mnt/exclusive-busy-test" ]; then
+        before=$(hash_device "/dev/${disk##*/}")
+        b_dev=$(cat "$disk/${b##*/}/dev")
+        disk_seq=$(cat "$disk/diskseq")
+        [ "$b_dev" != "$root_dev" ]
+        /usr/bin/nasfloe-rauc-claim-fixture --uefi-hold-test "$b" "$b_dev" "$disk_seq" > "$scratch/claim.log" &
+        holder=$!
+        trap 'kill "$holder" 2>/dev/null || :; wait "$holder" 2>/dev/null || :; echo NASFLOE_RAUC_NATIVE_STATUS_FAILED' EXIT
+        attempts=0
+        until grep -Fxq exclusive_claim_ready "$scratch/claim.log"; do
+            kill -0 "$holder"
+            [ "$attempts" -lt 50 ]
+            attempts=$((attempts + 1))
+            sleep 0.1
+        done
+        # Not the mounted-slot guard: the observation still admits the same
+        # inactive B, and RAUC must reach the actual slot writer and see EBUSY.
+        [ "$(nasfloe-update-status)" = "$sys_status" ]
+        if install_fixture trusted trusted > "$scratch/exclusive.log" 2>&1; then exit 1; fi
+        cat "$scratch/exclusive.log"
+        grep -F "Failed to open output file/device $b failed: Device or resource busy" "$scratch/exclusive.log"
+        kill -USR1 "$holder"
+        wait "$holder"
+        trap 'echo NASFLOE_RAUC_NATIVE_STATUS_FAILED' EXIT
+        [ "$(nasfloe-update-status)" = "$sys_status" ]
+        sync
+        [ "$(hash_device "/dev/${disk##*/}")" = "$before" ]
+        echo NASFLOE_RAUC_NATIVE_EXCLUSIVE_BUSY_REFUSED
+        return 0
+    fi
     if [ ! -f "$mnt/interrupted-retry" ]; then
         before=$(hash_device "/dev/${disk##*/}")
         mkdir "$scratch/busy"

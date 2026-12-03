@@ -142,6 +142,17 @@ marker must survive. A separate copy explicitly booted into B by the host
 checks that the actual staged filesystem is bootable and contains the new
 marker. That last boot is **not** an updater-driven activation.
 
+Add `--exclusive-busy` to test a different case from the live mount:
+Nasfloe's read-only observation still identifies B as inactive, but a
+second process holds a read-only exclusive claim on the verified B
+device. The claim checks its block device number, parent disk sequence
+and capacity, and has a bounded lifetime. A trusted bundle must reach
+RAUC's slot writer and fail with `Device or resource busy` for that exact
+device. Both guest and host check the entire disposable disk for changes.
+The normal staging boot then uses the same bundle without the contender.
+This tests cooperating Linux exclusive opens; it does not block arbitrary
+raw I/O or bind RAUC's future opens to the observer's device identity.
+
 Add `--mid-write-cut` as well to test interruption of the actual staging
 write. A throttled, write-through disposable system disk makes the cut window
 observable. After the guest announces the trusted install, the host waits for

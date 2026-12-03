@@ -183,11 +183,13 @@ def main():
                    help="also interrupt actual RAUC after the first few MiB and retry from A")
     p.add_argument("--trial-after-stage", action="store_true",
                    help="exercise test-only GRUB rollback on the verified RAUC-written B")
+    p.add_argument("--exclusive-busy", action="store_true",
+                   help="check that actual RAUC refuses a competing exclusive B claim, then run staging")
     p.add_argument("--openssl", default="openssl")
     p.add_argument("--qemu", default="qemu-system-x86_64")
     args = p.parse_args()
-    if (args.mid_write_cut or args.trial_after_stage) and not args.host_rauc:
-        p.error("--mid-write-cut and --trial-after-stage require --host-rauc")
+    if (args.mid_write_cut or args.trial_after_stage or args.exclusive_busy) and not args.host_rauc:
+        p.error("--mid-write-cut, --trial-after-stage, and --exclusive-busy require --host-rauc")
     native = args.native_build.resolve(strict=True)
     disk_boot = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))["boot"]
     target_files = runpy.run_path(str(HERE / "rauc-guest-bundle-lab.py"))["target_items"]
@@ -216,6 +218,13 @@ def main():
             write_fs(debugfs, system, HERE / source, f"/etc/init.d/S{number}{name}observer")
         if args.host_rauc:
             write_fs(debugfs, system, HERE / "rauc-native-stage-test.sh", "/etc/nasfloe-rauc-stage-test.sh")
+        if args.exclusive_busy:
+            claim = stage / "claim"
+            subprocess.run([native / "host/bin/x86_64-linux-gcc", "-std=c11", "-Os", "-Wall",
+                            "-Wextra", "-Werror", HERE / "native-smb-exclusive-claim.c",
+                            "-o", claim], check=True, timeout=60)
+            claim.chmod(0o755)
+            write_fs(debugfs, system, claim, "/usr/bin/nasfloe-rauc-claim-fixture")
         source = Path(subprocess.check_output(
             [HERE.parent / "scripts/build-native-smb-ab.sh", stage], text=True,
             timeout=80).strip())
@@ -258,6 +267,15 @@ def main():
                 (contents / "interrupted-retry").touch()
                 retry_media = make_media(native, stage, contents, "retry-media.ext4", 128 * 1024 * 1024)
                 (contents / "interrupted-retry").unlink()
+            if args.exclusive_busy:
+                (contents / "exclusive-busy-test").touch()
+                busy_media = make_media(native, stage, contents, "busy-media.ext4", 128 * 1024 * 1024)
+                (contents / "exclusive-busy-test").unlink()
+                disk_boot(args.qemu, source, inputs[2], inputs[3], 256, "virtio", True,
+                          state_check="mounted", slot="A", partuuid=parts[1][2],
+                          fixture_media=busy_media,
+                          fixture_log=b"NASFLOE_RAUC_NATIVE_EXCLUSIVE_BUSY_REFUSED")
+                print(f"NASFLOE_RAUC_NATIVE_BUSY_DISK_UNCHANGED bytes={source.stat().st_size}", flush=True)
             for name in ("staged.sha256", "trusted.raucb", "tampered.raucb", "trusted.pem", "unrelated.pem"):
                 (contents / name).unlink()
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")

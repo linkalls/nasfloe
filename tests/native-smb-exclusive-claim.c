@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/fs.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,30 @@ static int write_uefi_test(const char *sibling, const char *sys_dev, const char 
     return EXIT_SUCCESS;
 }
 
+/* RAUC lab contender: take no write access and release only on explicit
+ * acknowledgement, or after a bounded wait. Never installed in the OS. */
+static int hold_uefi_test(const char *sibling, const char *sys_dev, const char *sys_seq)
+{
+    struct identity held;
+    char observed_dev[32], observed_seq[32];
+    sigset_t release;
+    const struct timespec deadline = { .tv_sec = 60 };
+    CHECK(sigemptyset(&release) == 0 && sigaddset(&release, SIGUSR1) == 0);
+    CHECK(sigprocmask(SIG_BLOCK, &release, NULL) == 0);
+    int fd = claim(sibling);
+    CHECK(fd >= 0 && inspect_fd(fd, &held) == 0);
+    CHECK(held.size == UINT64_C(80) * 1024 * 1024);
+    CHECK(snprintf(observed_dev, sizeof(observed_dev), "%u:%u",
+                   major(held.rdev), minor(held.rdev)) < (int)sizeof(observed_dev));
+    CHECK(snprintf(observed_seq, sizeof(observed_seq), "%" PRIu64, held.seq)
+          < (int)sizeof(observed_seq));
+    CHECK(strcmp(sys_dev, observed_dev) == 0 && strcmp(sys_seq, observed_seq) == 0);
+    CHECK(puts("exclusive_claim_ready") >= 0 && fflush(stdout) == 0);
+    CHECK(sigtimedwait(&release, NULL, &deadline) == SIGUSR1);
+    CHECK(close(fd) == 0);
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     const char *a = "/dev/vda1", *b = "/dev/vda2";
@@ -113,6 +138,9 @@ int main(int argc, char **argv)
 
     if (argc == 5 && strcmp(argv[1], "--uefi-write-test") == 0)
         return write_uefi_test(argv[2], argv[3], argv[4]);
+
+    if (argc == 5 && strcmp(argv[1], "--uefi-hold-test") == 0)
+        return hold_uefi_test(argv[2], argv[3], argv[4]);
 
     CHECK(argc == 1 || write_test);
 
