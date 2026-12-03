@@ -2,6 +2,7 @@
 """Check normal, locked, readonly UEFI boots in isolated guests."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import selectors
@@ -16,7 +17,112 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None, fixture_retry=None, after_verified=None):
+class StageQMP:
+    """Request only QMP negotiation and statistics over the child VM's stdio."""
+    def __init__(self, proc):
+        self.proc = proc
+        self.buffer = bytearray()
+        if "QMP" not in self.read():
+            raise RuntimeError("missing QMP greeting")
+        self.request("qmp_capabilities")
+
+    def read(self):
+        deadline = time.monotonic() + 5
+        with selectors.DefaultSelector() as sel:
+            sel.register(self.proc.stdout, selectors.EVENT_READ)
+            while (end := self.buffer.find(b"\n")) < 0:
+                if not sel.select(timeout=max(0, deadline - time.monotonic())):
+                    raise RuntimeError("timed out reading QMP")
+                chunk = os.read(self.proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("QMP closed before reply")
+                self.buffer.extend(chunk)
+                if len(self.buffer) > 1024**2:
+                    raise RuntimeError("QMP response too large")
+        result = json.loads(self.buffer[:end])
+        del self.buffer[:end+1]
+        return result
+
+    def request(self, command):
+        self.proc.stdin.write(json.dumps({"execute": command, "id": command}).encode() + b"\n")
+        self.proc.stdin.flush()
+        for _ in range(128):
+            response = self.read()
+            if response.get("id") == command:
+                return response["return"]
+        raise RuntimeError(f"missing QMP response: {command}")
+
+    def write_stats(self):
+        result = self.request("query-blockstats")
+        drive = [entry for entry in result if entry.get("device") == "system"]
+        if len(drive) != 1:
+            raise RuntimeError("ambiguous QMP system drive")
+        stats = drive[0]["stats"]
+        if stats["failed_wr_operations"] != 0:
+            raise RuntimeError("QEMU reported a failed block write")
+        return stats["wr_bytes"], stats["wr_highest_offset"]
+
+
+def interrupt_raw_stage(proc, serial, log, start, offset, payload_bytes):
+    qmp = StageQMP(proc)
+    if qmp.write_stats() != (0, 0):
+        raise RuntimeError("write stats not zero at startup")
+    deadline = time.monotonic() + 150
+    with serial.open("rb") as stream:
+        while time.monotonic() < deadline and proc.poll() is None:
+            log.extend(stream.read(65536))
+            if len(log) > 4 * 1024**2 or b"nasfloe login:" in log:
+                raise RuntimeError("did not interrupt the trusted stage before login")
+            if start + b"\r\n" in log:
+                written, highest = qmp.write_stats()
+                if written and not offset < highest < offset + payload_bytes // 2:
+                    raise RuntimeError("block writes escaped the intended first-half window")
+                if written >= payload_bytes // 2:
+                    raise RuntimeError("missed the intended mid-write window")
+                if written >= 8 * 1024**2:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    log.extend(stream.read(65536))
+                    return written, highest
+            time.sleep(0.1)
+    raise RuntimeError("never reached the intended stage write window")
+
+
+def verify_partial_stage(image, disk, offset, payload):
+    """Distinguish a real incomplete stage from a no-op or a complete stage."""
+    if (offset < 0 or offset % 512 or not payload or len(payload) % 512
+            or offset + len(payload) > image.stat().st_size
+            or image.stat().st_size != disk.stat().st_size):
+        raise RuntimeError("invalid partial-stage fixture extent")
+    old_sectors = new_sectors = 0
+    cursor = 0
+    with image.open("rb") as original, disk.open("rb") as actual:
+        while old := original.read(1024 * 1024):
+            found = actual.read(len(old))
+            i = max(0, min(len(old), offset - cursor))
+            j = max(0, min(len(old), offset + len(payload) - cursor))
+            if old[:i] != found[:i] or old[j:] != found[j:]:
+                raise RuntimeError("interruption changed bytes outside the inactive slot")
+            if i < j:
+                expected = payload[cursor + i - offset:cursor + j - offset]
+                for k in range(i, j, 512):
+                    before, after = old[k:k+512], found[k:k+512]
+                    new = expected[k-i:k-i+512]
+                    if after == before == new:
+                        continue
+                    if after == new:
+                        new_sectors += 1
+                    elif after == before:
+                        old_sectors += 1
+                    else:
+                        raise RuntimeError("unexpected sector data inside inactive slot")
+            cursor += len(old)
+    if not old_sectors or not new_sectors:
+        raise RuntimeError("inactive slot did not contain both old and new differing sectors")
+    return old_sectors, new_sectors
+
+
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None, fixture_retry=None, after_verified=None, cut_block_write=False):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -33,21 +139,32 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
         if after_power_cut is not None and (fixture_change is None or fixture_media is None):
             raise ValueError("power cut requires an expected write and read-only input")
+        if cut_block_write and (after_power_cut is None or fixture_change is None
+                or len(fixture_change[1]) < 16 * 1024**2):
+            raise ValueError("partial block cut requires a large expected write and callback")
         if fixture_retry is not None and (fixture_retry not in ("valid", "invalid")
                 or after_power_cut is not None or fixture_media is None):
             raise ValueError("retry requires a supported mode, read-only payload and no requested cut")
         if after_verified is not None and (after_power_cut is not None or no_boot
                 or not observer or slot != "A" or state_check != "mounted" or not fixture_log):
             raise ValueError("verified continuation requires a completed observed A boot")
+        serial_log = Path(temp) / "stage-serial.log"
+        system_drive = f"if=none,id=system,format=raw,file={disk}"
+        if cut_block_write:
+            system_drive += ",cache=writethrough,bps_wr=4194304,bps_wr_max=4194304"
         args = [
             qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
-            "-nodefaults", "-display", "none", "-serial", "stdio",
+            "-nodefaults", "-display", "none", "-serial",
+            f"file:{serial_log}" if cut_block_write else "stdio",
             "-monitor", "none", "-nic", "none", "-no-reboot",
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,unit=1,file={var}",
-            "-drive", f"if=none,id=system,format=raw,file={disk}",
+            "-drive", system_drive,
             "-device", "virtio-rng-pci",
         ]
+        if cut_block_write:
+            serial_log.touch()
+            args += ["-qmp", "stdio"]
         if bus == "sata":
             args += ["-device", "ich9-ahci,id=sata", "-device",
                      "ide-hd,drive=system,bus=sata.0,bootindex=1"]
@@ -70,39 +187,50 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         log = bytearray()
         state = 0
         cut = False
+        written = highest = None
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
             try:
-                with selectors.DefaultSelector() as sel:
-                    sel.register(proc.stdout, selectors.EVENT_READ)
-                    until = time.monotonic() + (150 if fixture_change and len(fixture_change[1]) > 1024**2 else 75)
-                    while time.monotonic() < until:
-                        if not sel.select(timeout=1):
-                            continue
-                        chunk = os.read(proc.stdout.fileno(), 65536)
-                        if not chunk:
-                            break
-                        log.extend(chunk)
-                        if len(log) > 4 * 1024 * 1024 or b"Failed to boot both default and fallback entries" in log:
-                            break
-                        if no_boot and b"Nasfloe native A/B: no bootable kernel on the boot disk" in log:
-                            break
-                        if after_power_cut is not None and fixture_log + b"\r\n" in log:
-                            proc.kill()
-                            proc.wait(timeout=5)
-                            cut = True
-                            break
-                        if state == 0 and b"nasfloe login:" in log:
-                            proc.stdin.write(b"root\r")
-                            proc.stdin.flush()
-                            state = 1
-                        if state == 1 and b"Password:" in log:
-                            proc.stdin.write(b"nasfloe-invalid-fixture-password\r")
-                            proc.stdin.flush()
-                            state = 2
-                        if state == 2 and log.count(b"nasfloe login:") >= 2:
-                            state = 3
-                            break
+                if cut_block_write:
+                    try:
+                        written, highest = interrupt_raw_stage(
+                            proc, serial_log, log, fixture_log,
+                            fixture_change[0], len(fixture_change[1]))
+                        cut = True
+                    except Exception:
+                        print(log.decode("utf-8", errors="replace"))
+                        raise
+                else:
+                    with selectors.DefaultSelector() as sel:
+                        sel.register(proc.stdout, selectors.EVENT_READ)
+                        until = time.monotonic() + (150 if fixture_change and len(fixture_change[1]) > 1024**2 else 75)
+                        while time.monotonic() < until:
+                            if not sel.select(timeout=1):
+                                continue
+                            chunk = os.read(proc.stdout.fileno(), 65536)
+                            if not chunk:
+                                break
+                            log.extend(chunk)
+                            if len(log) > 4 * 1024 * 1024 or b"Failed to boot both default and fallback entries" in log:
+                                break
+                            if no_boot and b"Nasfloe native A/B: no bootable kernel on the boot disk" in log:
+                                break
+                            if after_power_cut is not None and fixture_log + b"\r\n" in log:
+                                proc.kill()
+                                proc.wait(timeout=5)
+                                cut = True
+                                break
+                            if state == 0 and b"nasfloe login:" in log:
+                                proc.stdin.write(b"root\r")
+                                proc.stdin.flush()
+                                state = 1
+                            if state == 1 and b"Password:" in log:
+                                proc.stdin.write(b"nasfloe-invalid-fixture-password\r")
+                                proc.stdin.flush()
+                                state = 2
+                            if state == 2 and log.count(b"nasfloe login:") >= 2:
+                                state = 3
+                                break
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -156,6 +284,12 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         if fixture_change is None:
             if before != digest(disk):
                 raise SystemExit("Boot changed a system image")
+        elif cut_block_write:
+            offset, payload = fixture_change
+            old_sectors, new_sectors = verify_partial_stage(image, disk, offset, payload)
+            print(f"UEFI_NATIVE_PARTIAL_STAGE_OK qmp_bytes={written} qmp_highest_offset={highest} "
+                  f"old_differing_sectors={old_sectors} new_differing_sectors={new_sectors}",
+                  flush=True)
         else:
             offset, marker = fixture_change
             # Compare every byte after applying the expected write range to
@@ -186,7 +320,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
             raise SystemExit("Boot changed an unrelated disk")
         if after_power_cut is not None:
-            if b"NASFLOE_NATIVE_SIGNED_GUEST_COPY_OK" in log:
+            if any(done in log for done in (b"NASFLOE_NATIVE_SIGNED_GUEST_COPY_OK",
+                                            b"NASFLOE_RAUC_NATIVE_STAGE_OK")):
                 raise SystemExit("Writer reported completion before the power cut")
             after_power_cut(disk, var)
             print(f"UEFI_NATIVE_POWER_CUT_RECOVERED {bus} {memory}MiB sha256={digest(disk)}")

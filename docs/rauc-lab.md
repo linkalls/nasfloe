@@ -142,16 +142,39 @@ marker must survive. A separate copy explicitly booted into B by the host
 checks that the actual staged filesystem is bootable and contains the new
 marker. That last boot is **not** an updater-driven activation.
 
+Add `--mid-write-cut` as well to test interruption of the actual staging
+write. A throttled, write-through disposable system disk makes the cut window
+observable. After the guest announces the trusted install, the host waits for
+QEMU block statistics to report at least 8 MiB completed in the first half of
+B, then kills its own QEMU process. The test must observe a mix of old and new
+differing sectors and no changes anywhere outside B. A late marker in a
+verified free ext4 block distinguishes an incomplete write even when most
+of the old and new filesystems are identical. The next UEFI boot must still
+choose A and read the original settings. A separate boot retries that same
+signed bundle against the interrupted image, verifies all 80 MiB, and checks
+that the completed B boots in the existing host-selected fixture.
+
+In the 256 MiB VirtIO/OVMF run, QEMU reported 8,388,608 bytes written
+when cut. The independent 252,727,296-byte disk comparison found seven
+changed sectors matching the new image and three still matching the old
+image among the sectors that differ, all within B. The cold A boot had
+212,880 KiB MemAvailable at the read-only status check. The signed retry
+matched the whole 80 MiB B extent, and a copied staged B then booted over
+SATA with the existing settings.
+
+This models loss of a QEMU process, not loss of a physical drive's volatile
+cache, and does not exercise bootloader activation or a production updater.
+
 The harness has no live storage or network and exposes no install command
 in standard Nasfloe. The read-only preflight is not a production exclusive
 block claim or an anti-rollback policy. Production staging and activation
-still need race-safe exclusion, signing policy, interruption/recovery tests
-with the actual RAUC writer, and a verified boot-state adapter.
+still need race-safe exclusion, signing policy, the reverse-direction and
+trial failure scenarios, and a verified boot-state adapter.
 
 Before considering a new update command:
 
-1. Extend the disposable staging test with wrong-board, stale-release
-   and power-loss cases without weakening the signature/verity checks.
+1. Extend the disposable staging test with wrong-board and stale-release
+   cases without weakening the signature/verity checks.
 2. Exercise both A-to-B and B-to-A in a disposable UEFI VM, including a
    failed trial, interrupted staging and interrupted acknowledgement.
    RAUC's GRUB order and slot variables differ from the existing fixture.

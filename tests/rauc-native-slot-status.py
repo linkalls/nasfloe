@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -85,7 +86,34 @@ def seed_state(stage, image, layout, debugfs):
     return found
 
 
-def prepare_stage(stage, source, start, length, contents, candidate, debugfs, rauc, openssl):
+def add_late_stage_sentinel(debugfs, candidate):
+    # Change one free block well beyond the cut window. The fixture's normal
+    # ext4 metadata and marker write must also differ inside that window.
+    stat = subprocess.check_output([debugfs, "-R", "stats", candidate], text=True, timeout=25)
+    match = re.search(r"^Block size:\s+(\d+)$", stat, re.MULTILINE)
+    if not match:
+        raise RuntimeError("unknown ext4 block size")
+    block_size = int(match[1])
+    first = candidate.stat().st_size // (2 * block_size) + 1
+    search = subprocess.check_output([debugfs, "-R", f"ffb 1 {first}", candidate],
+                                     text=True, timeout=25)
+    found = re.search(r"^Free blocks found:\s+(\d+)\s*$", search, re.MULTILINE)
+    block = int(found[1]) if found else -1
+    if not first <= block < candidate.stat().st_size // block_size:
+        raise RuntimeError("no verified free block in second half of the inactive slot")
+    usage = subprocess.check_output([debugfs, "-R", f"testb {block}", candidate],
+                                    text=True, timeout=5)
+    if f"Block {block} not in use" not in usage:
+        raise RuntimeError("fixture sentinel block was not free")
+    with candidate.open("r+b") as disk:
+        disk.seek(block * block_size)
+        before = disk.read(block_size)
+        disk.seek(block * block_size)
+        if len(before) != block_size or disk.write(bytes(byte ^ 0xA5 for byte in before)) != block_size:
+            raise RuntimeError("short fixture sentinel read or write")
+
+
+def prepare_stage(stage, source, start, length, contents, candidate, debugfs, rauc, openssl, mid_write_cut):
     # A test key is generated here and never added to the guest image.
     bundle = stage / "bundle"
     bundle.mkdir()
@@ -98,6 +126,11 @@ def prepare_stage(stage, source, start, length, contents, candidate, debugfs, ra
         raise RuntimeError("truncated slot")
     candidate.write_bytes(payload)
     write_fs(debugfs, candidate, marker, "/etc/nasfloe-rauc-staged")
+    if mid_write_cut:
+        with candidate.open("rb") as stream:
+            if stream.read(8 * 1024**2) == payload[:8 * 1024**2]:
+                raise RuntimeError("fixture has no differing bytes in first 8 MiB")
+        add_late_stage_sentinel(debugfs, candidate)
     subprocess.run([debugfs.with_name("e2fsck"), "-fn", candidate], check=True, timeout=25)
     (contents / "staged.sha256").write_text(digest(candidate).hex() + "\n", encoding="ascii")
     (bundle / "manifest.raucm").write_text(
@@ -145,9 +178,13 @@ def main():
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--readelf", default="readelf")
     p.add_argument("--host-rauc", help="also exercise actual staging in a disposable A boot; requires the lab kernel")
+    p.add_argument("--mid-write-cut", action="store_true",
+                   help="also interrupt actual RAUC after the first few MiB and retry from A")
     p.add_argument("--openssl", default="openssl")
     p.add_argument("--qemu", default="qemu-system-x86_64")
     args = p.parse_args()
+    if args.mid_write_cut and not args.host_rauc:
+        p.error("--mid-write-cut requires --host-rauc")
     native = args.native_build.resolve(strict=True)
     disk_boot = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))["boot"]
     target_files = runpy.run_path(str(HERE / "rauc-guest-bundle-lab.py"))["target_items"]
@@ -212,8 +249,12 @@ def main():
             start, length, _, _ = parts[3]
             candidate = stage / "bundle/rootfs.ext4"
             prepare_stage(stage, source, start, length, contents, candidate, debugfs,
-                          args.host_rauc, args.openssl)
+                          args.host_rauc, args.openssl, args.mid_write_cut)
             stage_media = make_media(native, stage, contents, "stage-media.ext4", 128 * 1024 * 1024)
+            if args.mid_write_cut:
+                (contents / "interrupted-retry").touch()
+                retry_media = make_media(native, stage, contents, "retry-media.ext4", 128 * 1024 * 1024)
+                (contents / "interrupted-retry").unlink()
             for name in ("staged.sha256", "trusted.raucb", "tampered.raucb", "trusted.pem", "unrelated.pem"):
                 (contents / name).unlink()
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
@@ -231,11 +272,31 @@ def main():
                           state_check="mounted", slot="B", partuuid=parts[3][2],
                           fixture_media=inspect_media, fixture_log=b"NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED")
 
-            disk_boot(args.qemu, source, inputs[2], inputs[3], 256, "virtio", True,
-                      state_check="mounted", slot="A", partuuid=parts[1][2],
-                      fixture_change=(start, candidate.read_bytes()), fixture_media=stage_media,
-                      fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
-                      after_verified=boot_after_stage)
+            def stage_boot(disk, vars_file, medium, **kwargs):
+                disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
+                          state_check="mounted", slot="A", partuuid=parts[1][2],
+                          fixture_change=(start, candidate.read_bytes()), fixture_media=medium,
+                          **kwargs)
+
+            def recover_after_cut(disk, vars_file):
+                disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
+                          state_check="mounted", slot="A", partuuid=parts[1][2],
+                          fixture_media=media,
+                          fixture_log=b"NASFLOE_RAUC_NATIVE_STATUS_OK current=A inactive=B")
+                print("NASFLOE_RAUC_NATIVE_CUT_COLD_BOOT_A_OK", flush=True)
+                stage_boot(disk, vars_file, retry_media,
+                           fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
+                           after_verified=boot_after_stage)
+                print("NASFLOE_RAUC_NATIVE_CUT_TRUSTED_RETRY_OK", flush=True)
+
+            if args.mid_write_cut:
+                stage_boot(source, inputs[3], stage_media, cut_block_write=True,
+                           fixture_log=b"NASFLOE_RAUC_NATIVE_TRUSTED_INSTALL_START",
+                           after_power_cut=recover_after_cut)
+            else:
+                stage_boot(source, inputs[3], stage_media,
+                           fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
+                           after_verified=boot_after_stage)
     if [digest(file) for file in inputs] != before:
         raise RuntimeError("a build or firmware source fixture changed")
 

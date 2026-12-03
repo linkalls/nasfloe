@@ -23,25 +23,28 @@ stage_fixture() {
         [ ! -e "$scratch/mount/bundle/rootfs.ext4" ] || return 1
         run_rauc --keyring "$mnt/$1.pem" install "$mnt/$2.raucb"
     }
-    before=$(hash_device "/dev/${disk##*/}")
-    mkdir "$scratch/busy"
-    mount -t ext4 -o ro,noload "$b" "$scratch/busy"
-    busy=$(nasfloe-update-status)
-    printf '%s\n' "$busy" | grep -Fxq 'inactive_slot_observation=unverified'
-    if install_fixture trusted trusted > "$scratch/busy.log" 2>&1; then exit 1; fi
-    [ ! -s "$scratch/busy.log" ]  # our fixture guard stopped before RAUC was invoked
-    umount "$scratch/busy"
-    echo NASFLOE_RAUC_NATIVE_STAGE_MOUNTED_GUARD_REFUSED
-    if install_fixture unrelated trusted > "$scratch/untrusted.log" 2>&1; then exit 1; fi
-    cat "$scratch/untrusted.log"
-    grep -iq 'signature verification failed' "$scratch/untrusted.log"
-    [ "$(hash_device "/dev/${disk##*/}")" = "$before" ]
-    echo NASFLOE_RAUC_NATIVE_STAGE_UNTRUSTED
-    if install_fixture trusted tampered > "$scratch/tampered.log" 2>&1; then exit 1; fi
-    cat "$scratch/tampered.log"
-    dmesg | grep -E 'device-mapper: verity: .*corrupted'
-    [ "$(hash_device "/dev/${disk##*/}")" = "$before" ]
-    echo NASFLOE_RAUC_NATIVE_STAGE_TAMPERED
+    if [ ! -f "$mnt/interrupted-retry" ]; then
+        before=$(hash_device "/dev/${disk##*/}")
+        mkdir "$scratch/busy"
+        mount -t ext4 -o ro,noload "$b" "$scratch/busy"
+        busy=$(nasfloe-update-status)
+        printf '%s\n' "$busy" | grep -Fxq 'inactive_slot_observation=unverified'
+        if install_fixture trusted trusted > "$scratch/busy.log" 2>&1; then exit 1; fi
+        [ ! -s "$scratch/busy.log" ]  # our fixture guard stopped before RAUC was invoked
+        umount "$scratch/busy"
+        echo NASFLOE_RAUC_NATIVE_STAGE_MOUNTED_GUARD_REFUSED
+        if install_fixture unrelated trusted > "$scratch/untrusted.log" 2>&1; then exit 1; fi
+        cat "$scratch/untrusted.log"
+        grep -iq 'signature verification failed' "$scratch/untrusted.log"
+        [ "$(hash_device "/dev/${disk##*/}")" = "$before" ]
+        echo NASFLOE_RAUC_NATIVE_STAGE_UNTRUSTED
+        if install_fixture trusted tampered > "$scratch/tampered.log" 2>&1; then exit 1; fi
+        cat "$scratch/tampered.log"
+        dmesg | grep -E 'device-mapper: verity: .*corrupted'
+        [ "$(hash_device "/dev/${disk##*/}")" = "$before" ]
+        echo NASFLOE_RAUC_NATIVE_STAGE_TAMPERED
+    fi
+    echo NASFLOE_RAUC_NATIVE_TRUSTED_INSTALL_START
     install_fixture trusted trusted
     [ "$(hash_device "$b")" = "$(cat "$mnt/staged.sha256")" ]
     [ "$(nasfloe-update-status)" = "$sys_status" ]
