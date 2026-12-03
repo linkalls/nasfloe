@@ -29,6 +29,25 @@ PATH="$PWD/out-rauc-lab/host/bin:$PATH" python3 -B tests/rauc-bundle-lab.py
 
 The build targets produce tools and a kernel, not an installer or a NAS
 image. Passing the host test does not verify guest dm-verity or A/B recovery.
+The diskless kernel probe is separate from the host bundle test. It uses the
+same existing initramfs for a stock-kernel negative control and for a lab
+kernel built with the fragment above:
+
+```sh
+python3 -B tests/rauc-kernel-probe.py \
+  --stock-kernel /path/to/stock/bzImage --lab-kernel /path/to/lab/bzImage \
+  --rootfs /path/to/stock/rootfs.cpio.gz --cc /path/to/target/x86_64-linux-gcc
+```
+
+It checks loop, SquashFS, SHA-256 and the registered kernel verity target via
+a read-only device-mapper query. It attaches neither disks nor networking.
+In the 256 MiB direct-boot regression on Linux 6.12.117, stock lacked loop
+support and the lab exposed verity 1.10.0. The lab kernel was 6,775,808 bytes
+versus 6,669,312 bytes stock. MemAvailable was 147,688 KiB in this specific
+early initramfs probe, not a Nasfloe idle memory or installer measurement.
+The probe does not mount a verity bundle, use an installed updater or
+test any update state transition.
+
 Before considering a new update command:
 
 1. Verify the target can accept a test-signed verity bundle offline and
