@@ -552,8 +552,12 @@ absent, invalid, or ambiguous observation yields `unknown`. The advisory
 does not prove a migration occurred, permit service startup, or change any
 state, candidate approval, or update authority.
 
-For a machine-readable recovery view, run
-`nasfloe-update-status --recovery-json` on the native profile. It prints
+From a development console, `nasfloectl recovery --json` gives a
+read-only recovery view. It runs the same exact observation as
+`nasfloe-update-status --recovery-json` when the native profile's helper
+is installed. The stock profile reports `native_observer_unavailable`;
+it does not infer a healthy state. This foreground command is not
+available via `--local` and does not start a listener. It prints
 one object with `update_apply`, `active_slot`, `state`, `reason`, and
 `settings_compatibility`. It does not examine the pending record or the
 inactive slot, so a busy inactive partition does not hide the advisory.

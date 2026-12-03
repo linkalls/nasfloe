@@ -7,6 +7,7 @@ mod nvme_health;
 mod protection;
 mod raid;
 mod raid_watch;
+mod recovery;
 
 use std::fs;
 use std::io::{self, Write};
@@ -155,6 +156,8 @@ fn main() {
         protection::console(&mut out)
     } else if args == ["firmware-boot", "--json"] {
         firmware::run(&mut out)
+    } else if args == ["recovery", "--json"] {
+        recovery::run(&mut out)
     } else if args == ["loader-esp", "--json"] {
         loader_esp::run(&mut out)
     } else if let [cmd, flag, id, seq] = args.as_slice() {
@@ -191,7 +194,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl nvme-health --json <nvmeN> <serial> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl recovery --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl nvme-health --json <nvmeN> <serial> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 

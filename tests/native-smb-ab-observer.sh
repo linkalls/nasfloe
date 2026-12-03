@@ -7,6 +7,11 @@ trap 'echo NASFLOE_NATIVE_AB_FAILED' EXIT
 status=$(nasfloe-update-status)
 printf '%s\n' "$status"
 recovery=$(nasfloe-update-status --recovery-json)
+[ "$recovery" = "$(PATH=/no-executables /usr/bin/nasfloectl recovery --json)" ]
+invalid_local=0
+nasfloectl recovery --json --local >/dev/null 2>&1 || invalid_local=$?
+[ "$invalid_local" = 2 ]
+echo NASFLOE_NATIVE_CLI_RECOVERY_MATCH
 printf 'NASFLOE_NATIVE_RECOVERY_JSON=%s\n' "$recovery"
 invalid=0
 nasfloe-update-status --apply >/dev/null 2>&1 || invalid=$?

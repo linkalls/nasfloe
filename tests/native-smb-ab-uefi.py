@@ -486,6 +486,8 @@ def main():
             if advisory != ([] if name == "none" else [expected_advisory]):
                 raise RuntimeError(f"unexpected settings advisory in {name}: {advisory!r}")
             recovery_rows = re.findall(r"^NASFLOE_NATIVE_RECOVERY_JSON=(.*)$", check.stdout, re.M)
+            if name != "none" and check.stdout.count("NASFLOE_NATIVE_CLI_RECOVERY_MATCH") != 1:
+                raise RuntimeError("CLI recovery view was not exercised")
             if name == "none":
                 if recovery_rows:
                     raise RuntimeError("a nonbooting image emitted recovery status")
