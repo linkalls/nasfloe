@@ -212,7 +212,8 @@ Before considering a new update command:
    cases without weakening the signature/verity checks.
 2. Exercise failed trials, interrupted staging, and interrupted
    acknowledgement in both directions in a disposable UEFI VM.
-   RAUC's GRUB order and slot variables differ from the existing fixture.
+   The separate RAUC-format trial below exercises the boot variables;
+   production activation and acknowledgement are not covered.
 3. Bind the chosen target to the uniquely verified inactive slot on the
    actual boot disk. Reject busy or ambiguous devices and compare staged
    bytes. Keep the state and user-data partitions outside the update slots.
@@ -257,3 +258,31 @@ primary; removing the environment yielded no primary in every case.
 MemAvailable after the checks was 212,508–212,660 KiB on these guests.
 The GPT test disk was 252,727,296 bytes and the lab kernel 6,820,864 bytes.
 These are test measurements, not minimum hardware or release image sizes.
+
+### Exercise automatic GRUB rollback with RAUC-format flags
+
+Add `--trial-after-stage --rauc-grub-trial` to the signed staging
+command above. Run once with the default A→B direction and once with
+`--reverse-stage` for B→A. This selects a test-only GRUB config using
+`ORDER`, `A_OK`, `A_TRY`, `B_OK`, and `B_TRY`, the same variables
+used by the [RAUC 1.13 GRUB example](https://github.com/rauc/rauc/blob/v1.13/contrib/grub.conf).
+The known-good slot for each direction
+is fixed by the fixture. This is not a generic GRUB config to install
+on a NAS.
+
+The fixture boots the verified RAUC-written image. In a separate
+disposable clone, the harness then arms the candidate with the host
+GRUB editor. GRUB must persist and reread the try flag before it starts
+the candidate. A kernel panic automatically returns to the prior slot
+in the same VM, then a fresh boot verifies the fallback persists.
+The entire cloned disk must match the expected bytes with only the
+single try-flag byte changed. The original staged image and auxiliary
+media must remain unchanged.
+
+The trial is not attempted on a read-only ESP; the known-good slot
+boots instead. The fixture also rejects a missing or invalid
+environment and a state with both slots marked bad, without writing
+the disk or choosing a slot. With the prior slot first or the
+candidate marked bad, the prior slot boots normally. RAUC still does
+not arm or acknowledge the candidate in this test; there is no
+production updater or automatic repair of a damaged environment.

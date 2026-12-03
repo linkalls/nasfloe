@@ -56,17 +56,22 @@ def boot(command, required, forbidden, final, once=()):
 
 
 def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False,
-                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A"):
+                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A", rauc_flags=False):
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
             or (retry_ack is not None and (not once_only or verify_counter))
             or (settings_migration and retry_ack is None)
+            or (rauc_flags and (ready_release is not None or guest_ready or verify_counter
+                               or confirmation is not None or once_only or retry_ack is not None
+                               or settings_migration))
             or prior_slot not in ("A", "B")
             or (prior_slot == "B" and (ready_release is not None or guest_ready or verify_counter
                                       or confirmation is not None or once_only or retry_ack is not None
                                       or settings_migration))):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
+    if not all(p.is_file() for p in (source, ovmf_code, ovmf_vars)):
+        raise ValueError("expected regular disk image and firmware files")
     qemu = shutil.which(qemu_binary or os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
         raise RuntimeError("QEMU executable unavailable")
@@ -85,7 +90,8 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     host = build / "host/bin"
     modules, = build.glob("build/grub2-*/build-x86_64-efi/grub-core")
     config, efi = work / "grub.cfg", work / "BOOTX64.EFI"
-    original = (root / "tests/native-smb-ab-trial.cfg").read_text()
+    name = "native-smb-ab-rauc-trial.cfg" if rauc_flags else "native-smb-ab-trial.cfg"
+    original = (root / "tests" / name).read_text()
     trial_slot = "B" if prior_slot == "A" else "A"
     geometry = {"A": ("2", a_uuid), "B": ("4", b_uuid)}
     template = original.replace("@STATE@", state_uuid)
@@ -159,22 +165,52 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             raise RuntimeError(f"{label} changed the disk")
         print(f"NASFLOE_NATIVE_TRIAL_{prior_slot}_OK {label}", flush=True)
 
-    good_boot("missing")
     env = work / "grubenv"
-    tool(host / "grub-editenv", env, "create")
-    tool(host / "grub-editenv", env, "set", "nasfloe_trial=invalid")
-    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
-    good_boot("invalid")
-    tool(host / "grub-editenv", env, "set", "nasfloe_trial=0")
+    flag_name = f"{trial_slot}_TRY" if rauc_flags else "nasfloe_trial"
+    consumed_value, armed_value = ("1", "0") if rauc_flags else ("0", "1")
+
+    def no_safe_boot(label):
+        marker = b"NASFLOE_NATIVE_RAUC_NO_SAFE_SLOT"
+        before = digest(disk)
+        boot(command, (marker,), (PRIOR, TRIAL, LOGIN, a, b), marker)
+        if digest(disk) != before:
+            raise RuntimeError(f"{label} changed the disk")
+        print(f"NASFLOE_NATIVE_RAUC_NO_SAFE_SLOT_OK {label}", flush=True)
+
+    def seed_env(*entries):
+        tool(host / "grub-editenv", env, "set", *entries)
+        tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+
+    if rauc_flags:
+        no_safe_boot("missing")
+        tool(host / "grub-editenv", env, "create")
+        seed_env("ORDER=invalid", f"{prior_slot}_OK=1", f"{prior_slot}_TRY=0",
+                 f"{trial_slot}_OK=1", f"{trial_slot}_TRY=0")
+        no_safe_boot("invalid-order")
+        seed_env(f"ORDER={trial_slot} {prior_slot}", f"{trial_slot}_TRY=2")
+        no_safe_boot("invalid-try-counter")
+        seed_env(f"{prior_slot}_OK=0", f"{trial_slot}_OK=0", f"{trial_slot}_TRY=0")
+        no_safe_boot("both-slots-bad")
+        seed_env(f"{prior_slot}_OK=1", f"{trial_slot}_OK=0")
+        good_boot("candidate-not-good")
+        seed_env(f"ORDER={prior_slot} {trial_slot}", f"{trial_slot}_OK=1")
+        good_boot("prior-first")
+        seed_env(f"ORDER={trial_slot} {prior_slot}", f"{flag_name}={consumed_value}")
+    else:
+        good_boot("missing")
+        tool(host / "grub-editenv", env, "create")
+        seed_env("nasfloe_trial=invalid")
+        good_boot("invalid")
+        seed_env(f"{flag_name}={consumed_value}")
     consumed = env.read_bytes()
-    tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
     good_boot("unarmed")
+
     def arm():
-        tool(host / "grub-editenv", env, "set", "nasfloe_trial=1")
+        tool(host / "grub-editenv", env, "set", f"{flag_name}={armed_value}")
         armed = env.read_bytes()
-        flag = b"nasfloe_trial=1\n"
+        flag = f"{flag_name}={armed_value}\n".encode()
         if (len(armed) != 1024 or armed.count(flag) != 1
-                or consumed != armed.replace(flag, b"nasfloe_trial=0\n")):
+                or consumed != armed.replace(flag, f"{flag_name}={consumed_value}\n".encode())):
             raise RuntimeError("unexpected GRUB environment encoding")
         tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
         with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
@@ -194,8 +230,20 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         if observed.read_bytes() != consumed or digest(disk) != expected:
             raise RuntimeError("trial must change only its single ESP flag byte")
 
-    failing_boot = (TRIAL, trial, ro_root, b"Run /bin/false as init process", PANIC)
     expected = arm()
+    if rauc_flags:
+        before = digest(disk)
+        read_only_command = [
+            argument.replace("id=system,format=raw,", "id=system,format=raw,readonly=on,")
+            for argument in command
+        ]
+        boot(read_only_command, (PRIOR, prior, ro_root, same_state, LOGIN),
+             (TRIAL, trial, PANIC), LOGIN)
+        if digest(disk) != before:
+            raise RuntimeError("read-only ESP changed during failed try write")
+        print("NASFLOE_NATIVE_RAUC_READONLY_FALLBACK_OK", flush=True)
+
+    failing_boot = (TRIAL, trial, ro_root, b"Run /bin/false as init process", PANIC)
     boot(command, failing_boot, (PRIOR, prior, LOGIN), PANIC)
     verify_consumed(expected)
     print(f"NASFLOE_NATIVE_TRIAL_{trial_slot}_PANIC_OK esp_flag_bytes_changed=1", flush=True)
