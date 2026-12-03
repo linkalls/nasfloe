@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -484,6 +485,22 @@ def main():
             }.get(name, "unknown")
             if advisory != ([] if name == "none" else [expected_advisory]):
                 raise RuntimeError(f"unexpected settings advisory in {name}: {advisory!r}")
+            recovery_rows = re.findall(r"^NASFLOE_NATIVE_RECOVERY_JSON=(.*)$", check.stdout, re.M)
+            if name == "none":
+                if recovery_rows:
+                    raise RuntimeError("a nonbooting image emitted recovery status")
+            else:
+                expected_recovery = dict(field.split("=", 1) for field in fields)
+                expected_recovery["settings_compatibility"] = expected_advisory
+                def unique_json_fields(pairs):
+                    values = dict(pairs)
+                    if len(values) != len(pairs):
+                        raise ValueError("duplicate recovery key")
+                    return values
+                if (len(recovery_rows) != 1 or
+                        json.loads(recovery_rows[0], object_pairs_hook=unique_json_fields)
+                        != expected_recovery):
+                    raise RuntimeError(f"unexpected recovery status in {name}: {recovery_rows!r}")
             pending_fields = re.findall(r"^(?:pending_record|observed_pending_[a-z0-9]+)=[a-zA-Z_0-9]+$",
                                          check.stdout, re.M)
             expected_pending = []

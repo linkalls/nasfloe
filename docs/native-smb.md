@@ -552,6 +552,14 @@ absent, invalid, or ambiguous observation yields `unknown`. The advisory
 does not prove a migration occurred, permit service startup, or change any
 state, candidate approval, or update authority.
 
+For a machine-readable recovery view, run
+`nasfloe-update-status --recovery-json` on the native profile. It prints
+one object with `update_apply`, `active_slot`, `state`, `reason`, and
+`settings_compatibility`. It does not examine the pending record or the
+inactive slot, so a busy inactive partition does not hide the advisory.
+The normal report still describes the inactive slot independently and
+emits only one settings advisory even if that observation fails.
+
 The read-only status also recognizes `update-pending` on that same state
 mount. Its format is exactly five LF-terminated lines:
 

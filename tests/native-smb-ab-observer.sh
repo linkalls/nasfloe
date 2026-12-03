@@ -6,6 +6,8 @@ trap 'echo NASFLOE_NATIVE_AB_FAILED' EXIT
 # Exercise the shipped entry point; no observer substitutes for the binary.
 status=$(nasfloe-update-status)
 printf '%s\n' "$status"
+recovery=$(nasfloe-update-status --recovery-json)
+printf 'NASFLOE_NATIVE_RECOVERY_JSON=%s\n' "$recovery"
 invalid=0
 nasfloe-update-status --apply >/dev/null 2>&1 || invalid=$?
 [ "$invalid" = 2 ]
@@ -42,10 +44,15 @@ if [ "$slot" = A ] && printf '%s\n' "$status" | grep -qx 'inactive_slot_observat
         mountpoint=$(mktemp -d /run/nasfloe-slot-b.XXXXXX)
         if mount -t ext4 -o ro,noload "/dev/${fixture##*/}" "$mountpoint"; then
             during=$(nasfloe-update-status)
+            during_recovery=$(nasfloe-update-status --recovery-json)
             umount "$mountpoint"
             rmdir "$mountpoint"
             printf '%s\n' "$during" | grep -qx 'inactive_slot_observation=unverified'
             ! printf '%s\n' "$during" | grep -q '^inactive_slot_capacity_bytes=' || exit 1
+            during_warning=$(printf '%s\n' "$during" | grep '^settings_compatibility=')
+            base_warning=$(printf '%s\n' "$status" | grep '^settings_compatibility=')
+            [ "$during_warning" = "$base_warning" ]
+            [ "$during_recovery" = "$recovery" ]
             [ "$(nasfloe-update-status)" = "$status" ]
             echo NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD
         else

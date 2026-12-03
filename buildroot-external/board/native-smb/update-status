@@ -1,29 +1,42 @@
 #!/bin/sh
 # Read-only observation of this boot, not permission to stage an update.
 set -eu
-candidate=0
+candidate=0 recovery=0
 case "$#:${1-}" in
     0:) ;;
+    1:--recovery-json) recovery=1 ;;
     4:--candidate) candidate=1; shift ;;
-    *) echo 'Usage: nasfloe-update-status [--candidate MANIFEST SIGNATURE PAYLOAD]' >&2; exit 2 ;;
+    *) echo 'Usage: nasfloe-update-status [--recovery-json | --candidate MANIFEST SIGNATURE PAYLOAD]' >&2; exit 2 ;;
 esac
 report() {
-    printf 'update_apply=unavailable\nactive_slot=%s\nstate=%s\nreason=%s\n' "$1" "$2" "$3"
+    # Values passed here are only fixed tokens or the validated A/B slot.
+    active_slot=$1 state_status=$2 reason=$3
+    [ "$recovery" = 1 ] || printf 'update_apply=unavailable\nactive_slot=%s\nstate=%s\nreason=%s\n' "$1" "$2" "$3"
 }
-# For candidate mode, fail closed on an unobserved A/B layout.
-unavailable() {
-    printf 'settings_compatibility=unknown\n'
+settings_report() {
+    if [ "$recovery" = 1 ]; then
+        printf '{"update_apply":"unavailable","active_slot":"%s","state":"%s","reason":"%s","settings_compatibility":"%s"}\n' \
+            "$active_slot" "$state_status" "$reason" "$1"
+        exit 0
+    fi
+    printf 'settings_compatibility=%s\n' "$1"
+}
+candidate_unavailable() {
     if [ "$candidate" = 1 ]; then
         printf 'candidate_fit=unverified\n'
         exit 1
     fi
     exit 0
 }
+state_unavailable() {
+    settings_report unknown
+    candidate_unavailable
+}
 # Accept exactly one explicit A/B argument; older single-slot images have no slot.
 slot=$(awk '
     {for(i=1;i<=NF;i++) if($i ~ /^nasfloe_slot=/) {n++; v=substr($i,14)}}
     END {if(n!=1 || (v!="A" && v!="B")) exit 1; print v}
-' /proc/cmdline) || { report unknown unverified no_unique_ab_boot_argument; unavailable; }
+' /proc/cmdline) || { report unknown unverified no_unique_ab_boot_argument; state_unavailable; }
 part=2
 [ "$slot" = A ] || part=4
 # Both the mount and ext4 superblock must be readonly. Do not accept a subdirectory bind.
@@ -39,41 +52,44 @@ root_dev=${root_mount#* } &&
 root=$(readlink -f "/sys/dev/block/$root_dev") &&
 [ "$(cat "$root/partition" 2>/dev/null)" = "$part" ] &&
 [ "$(cat /etc/nasfloe-image-slot 2>/dev/null)" = "$slot" ] ||
-    { report unknown unverified active_root_mismatch; unavailable; }
+    { report unknown unverified active_root_mismatch; state_unavailable; }
 state_mount_identity=$(mounted_identity /run/nasfloe-state) &&
 state_dev=${state_mount_identity#* } &&
 state=$(readlink -f "/sys/dev/block/$state_dev") &&
 [ "${state%/*}" = "${root%/*}" ] &&
 [ "$(cat "$state/partition" 2>/dev/null)" = 3 ] ||
-    { report "$slot" unverified state_mount_mismatch; unavailable; }
+    { report "$slot" unverified state_mount_mismatch; state_unavailable; }
 report "$slot" sibling_readonly native_apply_not_implemented
 # A verifier's running-image policy is not a device-wide release floor,
 # and neither policy status nor a sibling mount authorizes update writes.
 policy=/etc/nasfloe-update-policy
 if policy_status=$(/usr/bin/nasfloe-update-verify --installed-policy-status 2>/dev/null); then
-    printf '%s\n' "$policy_status"
+    [ "$recovery" = 1 ] || printf '%s\n' "$policy_status"
 elif [ -e "$policy" ] || [ -L "$policy" ]; then
-    printf 'candidate_policy=rejected\n'
+    [ "$recovery" = 1 ] || printf 'candidate_policy=rejected\n'
 else
-    printf 'candidate_policy=not_configured\n'
+    [ "$recovery" = 1 ] || printf 'candidate_policy=not_configured\n'
 fi
-printf 'device_release_floor=unavailable\n'
+[ "$recovery" = 1 ] || printf 'device_release_floor=unavailable\n'
 # Inspect only the exact mount already tied to the active root's sibling.
 # The observed release is deliberately not passed to candidate verification.
 state_mount=${state_mount_identity%% *}
 floor_observation=$(/usr/bin/nasfloe-update-verify --observe-floor "$state_mount" 2>/dev/null) &&
 [ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] ||
     floor_observation=floor_record=unverified
-printf '%s\n' "$floor_observation"
-# The on-disk pending record is advisory. A structurally valid record
-# does not mean the digest, attempt or a successful boot is authenticated.
-pending_observation=$(/usr/bin/nasfloe-update-verify --observe-pending "$state_mount" "$slot" 2>/dev/null) &&
-[ "$(mounted_identity /)" = "$root_mount" ] &&
-[ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] &&
-[ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
-[ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] ||
-    pending_observation=pending_record=unverified
-printf '%s\n' "$pending_observation"
+[ "$recovery" = 1 ] || printf '%s\n' "$floor_observation"
+
+if [ "$recovery" = 0 ]; then
+    # The on-disk pending record is advisory. A structurally valid record
+    # does not mean the digest, attempt or a successful boot is authenticated.
+    pending_observation=$(/usr/bin/nasfloe-update-verify --observe-pending "$state_mount" "$slot" 2>/dev/null) &&
+    [ "$(mounted_identity /)" = "$root_mount" ] &&
+    [ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] &&
+    [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
+    [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] ||
+        pending_observation=pending_record=unverified
+    printf '%s\n' "$pending_observation"
+fi
 
 # A higher release floor is a warning, not evidence of a settings schema
 # version or permission to start a service. Compare full uint64 decimals
@@ -96,7 +112,7 @@ if [ "$(mounted_identity /)" = "$root_mount" ] &&
             else print "not_assessed"
         }')
 fi
-printf 'settings_compatibility=%s\n' "$settings_compatibility"
+settings_report "$settings_compatibility"
 
 
 # Kernel block sizes/starts are expressed in 512-byte sectors, regardless
@@ -166,7 +182,7 @@ observe_target() {
 }
 snapshot=$(observe_target 2>/dev/null) || {
     printf 'inactive_slot_observation=unverified\n'
-    unavailable
+    candidate_unavailable
 }
 inactive=${snapshot%% *}
 rest=${snapshot#* }
@@ -189,14 +205,14 @@ size=$(printf '%s\n' "$verified" | awk '
             length(value)<1 || length(value)>10 || value+0>8589934592) exit 1
         print value
     }
-') || unavailable
+') || candidate_unavailable
 # This detects observable changes across verification, not concurrent use
 # between checks. It intentionally does not authorize writes.
 [ "$(mounted_identity /)" = "$root_mount" ] &&
 [ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] &&
 [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
 [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] &&
-[ "$(observe_target 2>/dev/null)" = "$snapshot" ] || unavailable
+[ "$(observe_target 2>/dev/null)" = "$snapshot" ] || candidate_unavailable
 printf 'verified_candidate_size_bytes=%s\n' "$size"
 if [ "$size" -gt "$capacity" ]; then
     printf 'candidate_fit=too_large\n'
