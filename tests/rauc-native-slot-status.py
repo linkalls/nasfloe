@@ -216,7 +216,7 @@ def main():
     p.add_argument("--trial-after-stage", action="store_true",
                    help="exercise test-only GRUB rollback after booting the verified RAUC-written slot")
     p.add_argument("--rauc-grub-trial", action="store_true",
-                   help="use RAUC GRUB boot flags in the disposable rollback test")
+                   help="use host RAUC to arm the disposable GRUB rollback trial")
     p.add_argument("--exclusive-busy", action="store_true",
                    help="check that actual RAUC refuses a competing exclusive B claim, then run staging")
     p.add_argument("--reverse-stage", action="store_true",
@@ -364,7 +364,7 @@ def main():
                     exercise_trial(
                         HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
                         bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
-                        rauc_flags=args.rauc_grub_trial,
+                        host_rauc=args.host_rauc if args.rauc_grub_trial else None,
                         prior_slot="B", prior_markers=(
                             b"NASFLOE_RAUC_NATIVE_STATUS_OK current=B inactive=A",
                         ),
@@ -440,7 +440,7 @@ def main():
                     exercise_trial(
                         HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
                         bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
-                        rauc_flags=args.rauc_grub_trial,
+                        host_rauc=args.host_rauc if args.rauc_grub_trial else None,
                         prior_markers=(
                             b"NASFLOE_RAUC_NATIVE_STATUS_OK current=A inactive=B",
                         ),

@@ -4,6 +4,7 @@ import mmap
 import os
 import selectors
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -56,7 +57,8 @@ def boot(command, required, forbidden, final, once=()):
 
 
 def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False,
-                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A", rauc_flags=False):
+                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A", host_rauc=None):
+    rauc_flags = host_rauc is not None
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
             or (retry_ack is not None and (not once_only or verify_counter))
@@ -181,6 +183,78 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         tool(host / "grub-editenv", env, "set", *entries)
         tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
 
+    def expect_flags(order, target_ok, target_try):
+        lines = subprocess.check_output([host / "grub-editenv", env, "list"],
+                                        text=True, timeout=20).splitlines()
+        expected = [f"ORDER={order}", f"{prior_slot}_OK=1", f"{prior_slot}_TRY=0",
+                    f"{trial_slot}_OK={target_ok}", f"{trial_slot}_TRY={target_try}"]
+        if sorted(lines) != sorted(expected):
+            raise RuntimeError(f"unexpected GRUB flags: {lines!r}")
+
+    def unique_env_offset(mm, old):
+        offset = mm.find(old)
+        if (len(old) != 1024 or not esp_start <= offset <= esp_start + esp_length - len(old)
+                or mm.find(old, offset + 1) != -1):
+            raise RuntimeError("no unique contiguous environment block inside the ESP")
+        return offset
+
+    def expected_env_change(mm, offset, new):
+        expected = hashlib.sha256()
+        with memoryview(mm) as view:
+            expected.update(view[:offset])
+            expected.update(new)
+            expected.update(view[offset + len(new):])
+        return expected.hexdigest()
+
+    def activate_rauc():
+        # The staged bytes and prior boot were checked by the caller. RAUC sees
+        # only fresh regular files here, never the VM image or host devices.
+        before_order = f"{prior_slot} {trial_slot}"
+        seed_env(f"ORDER={before_order}", f"{trial_slot}_OK=0", f"{trial_slot}_TRY=1")
+        expect_flags(before_order, 0, 1)
+        good_boot("before-rauc-activation")
+        old = env.read_bytes()
+        config_file = work / "system.conf"
+        slots = {name: work / f"rootfs-{name}.raw" for name in ("A", "B")}
+        for path in slots.values():
+            path.touch(exist_ok=True)
+        config_file.write_text(
+            "[system]\ncompatible=nasfloe-host-grub-activation-test\nbootloader=grub\n"
+            f"grubenv={env}\nstatusfile={work / 'slot-status.ini'}\n"
+            + "".join(f"\n[slot.rootfs.{i}]\ndevice={path}\n"
+                      f"type=raw\nbootname={name}\n"
+                      for i, (name, path) in enumerate(slots.items())),
+            encoding="utf-8",
+        )
+        before = digest(disk)
+        command_env = {**os.environ, "PATH": f"{host}:{os.environ.get('PATH', '')}"}
+        subprocess.run([host_rauc, "--conf", config_file, "status",
+                        f"--override-boot-slot={prior_slot}", "mark-active", "other"],
+                       check=True, timeout=20, env=command_env)
+        expect_flags(f"{trial_slot} {prior_slot}", 1, 0)
+        armed = env.read_bytes()
+        if (len(armed) != 1024 or digest(disk) != before or any(p.stat().st_size for p in slots.values())):
+            raise RuntimeError("RAUC activation changed something outside its fixture metadata")
+
+        # In place on the harness-owned, unmounted regular-file clone only.
+        # Keep FAT metadata, both root filesystems, GPT and shared state intact.
+        fd = os.open(disk, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r+b", buffering=0) as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RuntimeError("expected a private regular-file disk clone")
+            with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as mm:
+                offset = unique_env_offset(mm, old)
+                expected = expected_env_change(mm, offset, armed)
+            stream.seek(offset)
+            if stream.write(armed) != len(armed):
+                raise RuntimeError("short fixture environment write")
+            os.fsync(fd)
+        tool(host / "mcopy", "-o", "-i", esp, ENV_PATH, work / "activated-env")
+        if digest(disk) != expected or (work / "activated-env").read_bytes() != armed:
+            raise RuntimeError("activated disk does not match exact RAUC output")
+        print(f"NASFLOE_RAUC_MARK_ACTIVE_OK prior={prior_slot} trial={trial_slot}", flush=True)
+
     if rauc_flags:
         no_safe_boot("missing")
         tool(host / "grub-editenv", env, "create")
@@ -206,28 +280,25 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     good_boot("unarmed")
 
     def arm():
-        tool(host / "grub-editenv", env, "set", f"{flag_name}={armed_value}")
+        if rauc_flags:
+            activate_rauc()
+        else:
+            tool(host / "grub-editenv", env, "set", f"{flag_name}={armed_value}")
         armed = env.read_bytes()
         flag = f"{flag_name}={armed_value}\n".encode()
-        if (len(armed) != 1024 or armed.count(flag) != 1
-                or consumed != armed.replace(flag, f"{flag_name}={consumed_value}\n".encode())):
+        after_try = armed.replace(flag, f"{flag_name}={consumed_value}\n".encode())
+        if len(armed) != 1024 or armed.count(flag) != 1 or (not rauc_flags and consumed != after_try):
             raise RuntimeError("unexpected GRUB environment encoding")
-        tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
+        if not rauc_flags:
+            tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
         with disk.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            offset = mm.find(armed)
-            if not esp_start <= offset <= esp_start + esp_length - len(armed) or mm.find(armed, offset + 1) != -1:
-                raise RuntimeError("no unique contiguous environment block inside the ESP")
-            expected = hashlib.sha256()
-            with memoryview(mm) as view:
-                expected.update(view[:offset])
-                expected.update(consumed)
-                expected.update(view[offset + len(armed):])
-        return expected.hexdigest()
+            return expected_env_change(mm, unique_env_offset(mm, armed), after_try), after_try
 
-    def verify_consumed(expected):
+    def verify_consumed(expectation):
+        expected, after_try = expectation
         observed = work / "after-env"
         tool(host / "mcopy", "-o", "-i", esp, ENV_PATH, observed)
-        if observed.read_bytes() != consumed or digest(disk) != expected:
+        if observed.read_bytes() != after_try or digest(disk) != expected:
             raise RuntimeError("trial must change only its single ESP flag byte")
 
     expected = arm()

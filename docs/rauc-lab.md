@@ -271,11 +271,19 @@ is fixed by the fixture. This is not a generic GRUB config to install
 on a NAS.
 
 The fixture boots the verified RAUC-written image. In a separate
-disposable clone, the harness then arms the candidate with the host
-GRUB editor. GRUB must persist and reread the try flag before it starts
-the candidate. A kernel panic automatically returns to the prior slot
-in the same VM, then a fresh boot verifies the fallback persists.
-The entire cloned disk must match the expected bytes with only the
+disposable clone it tests the previous boot before activation. The
+pinned host RAUC then runs [`status mark-active other`](https://rauc.readthedocs.io/en/v1.13/using.html#manually-switch-to-a-different-slot)
+against a private regular-file GRUB environment and two empty file
+placeholders. The slot override comes from the prior guest boot already
+verified by the harness. RAUC must move the staged slot to the front and
+set `OK=1` and `TRY=0`, without changing the known-good slot. The
+harness copies that exact environment back to its disposable clone and
+checks that no bytes outside the environment block have changed.
+
+GRUB must persist and reread the try flag before it starts the
+candidate. A kernel panic automatically returns to the prior slot in the
+same VM, then a fresh boot verifies the fallback persists. After arming,
+the entire cloned disk must match the expected bytes with only the
 single try-flag byte changed. The original staged image and auxiliary
 media must remain unchanged.
 
@@ -283,6 +291,7 @@ The trial is not attempted on a read-only ESP; the known-good slot
 boots instead. The fixture also rejects a missing or invalid
 environment and a state with both slots marked bad, without writing
 the disk or choosing a slot. With the prior slot first or the
-candidate marked bad, the prior slot boots normally. RAUC still does
-not arm or acknowledge the candidate in this test; there is no
-production updater or automatic repair of a damaged environment.
+candidate marked bad, the prior slot boots normally. RAUC does not run
+from the booted NAS, and the fixture never marks a candidate good.
+There is no production updater or automatic repair of a damaged
+environment.
