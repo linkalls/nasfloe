@@ -87,6 +87,7 @@ if printf '%s\n' "$status" | grep -qx floor_record=observed; then
     hidden=$(nasfloe-update-status)
     umount "$floor"
     printf '%s\n' "$hidden" | grep -qx floor_record=unverified
+    printf '%s\n' "$hidden" | grep -qx settings_compatibility=unknown
     ! printf '%s\n' "$hidden" | grep -q '^observed_floor_release=' || exit 1
     [ "$(nasfloe-update-status)" = "$status" ]
 fi

@@ -371,7 +371,7 @@ def main():
         if cfg.floor_observation:
             normal_a = cases[0][3]
             cases += [(name, stage / f"{name}.img", "virtio", normal_a)
-                      for name in ("floor_a", "floor_bad")]
+                      for name in ("floor_a", "floor_bad", "floor_equal")]
             cases += [("floor_b", stage / "floor_b.img", "sata", cases[1][3])]
         sha, attempt = "c3" * 32, "ab" * 16
         pending_records = {}
@@ -421,7 +421,7 @@ def main():
                     if name == "pending_b":
                         blank_slot(target, inspect_native_ab(target), (1,))
                 elif name.startswith("floor_"):
-                    release = b"09" if name == "floor_bad" else b"9"
+                    release = {"floor_bad": b"09", "floor_equal": b"1"}.get(name, b"9")
                     seed_state_record(stage, target, expected, debugfs,
                                b"nasfloe-native-floor-v1\nrelease=" + release + b"\n")
                     if name == "floor_b":
@@ -472,9 +472,18 @@ def main():
                 "floor_a": ["floor_record=observed", "observed_floor_release=9"],
                 "floor_b": ["floor_record=observed", "observed_floor_release=9"],
                 "floor_bad": ["floor_record=unverified"],
+                "floor_equal": ["floor_record=observed", "observed_floor_release=1"],
             }.get(name, ["floor_record=absent"] if name in ("A", "B", "staged_a", "staged_b") or name in pending_records else [])
             if floor_fields != expected_floor:
                 raise RuntimeError(f"unexpected floor observation in {name}: {floor_fields!r}")
+            advisory = re.findall(r"^settings_compatibility=([a-z_]+)$", check.stdout, re.M)
+            expected_advisory = {
+                "floor_a": "rollback_possible",
+                "floor_b": "rollback_possible",
+                "floor_equal": "not_assessed",
+            }.get(name, "unknown")
+            if advisory != ([] if name == "none" else [expected_advisory]):
+                raise RuntimeError(f"unexpected settings advisory in {name}: {advisory!r}")
             pending_fields = re.findall(r"^(?:pending_record|observed_pending_[a-z0-9]+)=[a-zA-Z_0-9]+$",
                                          check.stdout, re.M)
             expected_pending = []
@@ -490,10 +499,10 @@ def main():
                 expected_pending = ["pending_record=absent"]
             if pending_fields != expected_pending:
                 raise RuntimeError(f"incorrect pending observation in {name}: {pending_fields!r}")
-            if name in ("A", "staged_a", "floor_a", "floor_bad"):
+            if name in ("A", "staged_a", "floor_a", "floor_bad", "floor_equal"):
                 if check.stdout.count("NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD") != 1:
                     raise RuntimeError("mounted inactive slot was not withheld and rediscovered")
-            if name in ("A", "B", "staged_a", "staged_b", "floor_a", "floor_b", "floor_bad") or name in pending_records:
+            if name in ("A", "B", "staged_a", "staged_b", "floor_a", "floor_b", "floor_bad", "floor_equal") or name in pending_records:
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
                     raise RuntimeError("candidate verification missing or unexpected")

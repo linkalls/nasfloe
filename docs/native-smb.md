@@ -544,6 +544,14 @@ Add `--floor-observation --candidate-verify` to the A/B QEMU harness to
 exercise absent, malformed, separately mounted, and valid records, including
 a read from both slots without granting the record authority.
 
+When both the running image's validated policy and the sibling record are
+available, status reports `settings_compatibility=rollback_possible` if the
+observed release is higher than the running release. If it is the same or
+lower, the result is `not_assessed`: no settings database was checked. An
+absent, invalid, or ambiguous observation yields `unknown`. The advisory
+does not prove a migration occurred, permit service startup, or change any
+state, candidate approval, or update authority.
+
 The read-only status also recognizes `update-pending` on that same state
 mount. Its format is exactly five LF-terminated lines:
 

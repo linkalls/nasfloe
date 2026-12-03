@@ -12,6 +12,7 @@ report() {
 }
 # For candidate mode, fail closed on an unobserved A/B layout.
 unavailable() {
+    printf 'settings_compatibility=unknown\n'
     if [ "$candidate" = 1 ]; then
         printf 'candidate_fit=unverified\n'
         exit 1
@@ -73,6 +74,29 @@ pending_observation=$(/usr/bin/nasfloe-update-verify --observe-pending "$state_m
 [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] ||
     pending_observation=pending_record=unverified
 printf '%s\n' "$pending_observation"
+
+# A higher release floor is a warning, not evidence of a settings schema
+# version or permission to start a service. Compare full uint64 decimals
+# textually: awk numeric comparisons would round large release counters.
+settings_compatibility=unknown
+if [ "$(mounted_identity /)" = "$root_mount" ] &&
+   [ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] &&
+   [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
+   [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ]; then
+    settings_compatibility=$(printf '%s\n' "$policy_status" "$floor_observation" | LC_ALL=C awk '
+        NR==1 && $0=="candidate_policy=running_image" { policy=1 }
+        NR==2 && /^running_release=[1-9][0-9]*$/ { running=substr($0,17) }
+        NR==3 && $0=="floor_record=observed" { observed=1 }
+        NR==4 && /^observed_floor_release=[1-9][0-9]*$/ { floor=substr($0,24) }
+        END {
+            if (NR!=4 || !policy || !observed || running=="" || floor=="") print "unknown"
+            else if (length(floor)>length(running) ||
+                     (length(floor)==length(running) && "x" floor > "x" running))
+                print "rollback_possible"
+            else print "not_assessed"
+        }')
+fi
+printf 'settings_compatibility=%s\n' "$settings_compatibility"
 
 
 # Kernel block sizes/starts are expressed in 512-byte sectors, regardless
