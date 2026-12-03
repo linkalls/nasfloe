@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 static void reject(const char *reason)
@@ -263,8 +264,57 @@ static uint64_t verify_candidate(const char *manifest_path, const char *sig_path
 
 }
 
+static dev_t parse_device(const char *text)
+{
+    const char *p = text, *end = text + strlen(text);
+    uint64_t major_id = decimal(&p, end);
+    if (p == end || *p++ != ':') reject("invalid block identity");
+    uint64_t minor_id = decimal(&p, end);
+    if (p != end || major_id > UINT32_MAX || minor_id > UINT32_MAX)
+        reject("invalid block identity");
+    return makedev((unsigned)major_id, (unsigned)minor_id);
+}
+
+/* Observe active block swap through procfs. A swapfile's backing is
+ * intentionally not guessed. This is never permission to take a claim. */
+static int observe_swap(const char *target_text, const char *disk_text)
+{
+    dev_t target = parse_device(target_text), disk = parse_device(disk_text);
+    FILE *swaps = fopen("/proc/swaps", "re");
+    struct statfs fs;
+    char line[4096], path[4096], kind[32], extra;
+    char header[5][16];
+    if (!swaps || fstatfs(fileno(swaps), &fs) || fs.f_type != PROC_SUPER_MAGIC ||
+        !fgets(line, sizeof(line), swaps) ||
+        sscanf(line, "%15s %15s %15s %15s %15s %c", header[0], header[1],
+               header[2], header[3], header[4], &extra) != 5 ||
+        strcmp(header[0], "Filename") || strcmp(header[1], "Type") ||
+        strcmp(header[2], "Size") || strcmp(header[3], "Used") ||
+        strcmp(header[4], "Priority"))
+        reject("cannot observe active swap");
+
+    while (fgets(line, sizeof(line), swaps)) {
+        unsigned long long size, used;
+        long long priority;
+        if (!strchr(line, '\n') ||
+            sscanf(line, "%4095s %31s %llu %llu %lld %c",
+                   path, kind, &size, &used, &priority, &extra) != 5 ||
+            strcmp(kind, "partition") || strncmp(path, "/dev/", 5) || strchr(path, '\\'))
+            reject("unresolved active swap");
+        int fd = open(path, O_PATH | O_CLOEXEC);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || !S_ISBLK(st.st_mode) || close(fd))
+            reject("unresolved active swap");
+        if (st.st_rdev == target || st.st_rdev == disk)
+            reject("active swap on inactive slot or its disk");
+    }
+    if (ferror(swaps) || fclose(swaps)) reject("cannot observe active swap");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--observe-swap")) return observe_swap(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "--observe-floor")) return observe_floor(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--installed-policy-status")) {
         uint8_t key[ED25519_KEY_SIZE];

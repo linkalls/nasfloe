@@ -676,3 +676,17 @@ at 160, 192 and 256 MiB, but EFI failed to decompress the kernel
 at 128 and 144 MiB, before any update test started. The full chain
 was checked at 160 and 256 MiB. These are VM observations, not a
 physical hardware minimum or a claim that all smaller builds fail.
+
+The read-only inactive-slot check also consults active block swap.
+An active swap partition matching that exact slot or its parent disk
+withholds observation and candidate fit. If swap backing cannot be
+identified (for example a swapfile), the observer does not guess.
+Resolvable swap on an unrelated disk does not block the check.
+The check repeats with the slot observation after candidate verification;
+it still confers no write permission or exclusive claim.
+
+`tests/native-smb-ab-swap.py OUT OVMF_CODE OVMF_VARS --bus sata` (or
+`virtio`) runs this in a disposable VM, using a swap header seeded in a
+regular file. Add `--unrelated` to attach the swap fixture separately
+instead of using the inactive slot. The host compares all disk bytes after
+the guest activates and deactivates swap. Never use a real disk for this test.
