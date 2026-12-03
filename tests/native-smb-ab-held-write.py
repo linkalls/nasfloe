@@ -18,6 +18,18 @@ MARKER = b"\xa5" * 512
 RETRY_RELEASE = "nasfloe-native-signed-guest-2"
 
 
+def install_observer(debugfs, target, source, destination):
+    for command in (f"write {source} {destination}",
+                    f"set_inode_field {destination} mode 0100755"):
+        subprocess.run([debugfs, "-w", "-R", command, target], check=True, timeout=20)
+    contents = subprocess.check_output([debugfs, "-R", f"cat {destination}", target],
+                                       timeout=20)
+    stats = subprocess.check_output([debugfs, "-R", f"stat {destination}", target],
+                                    timeout=20)
+    if contents != source.read_bytes() or b"Mode:  0755" not in stats:
+        raise RuntimeError(f"candidate observer readback failed: {destination}")
+
+
 def make_signed_media(stage, candidate, build, debugfs, *, trial=False):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -40,13 +52,9 @@ def make_signed_media(stage, candidate, build, debugfs, *, trial=False):
         for name, order in (("state", "97"), ("stock", "98"), ("ab", "99")):
             source = HERE / f"native-smb-{name}-observer.sh"
             destination = f"/etc/init.d/S{order}{name}observer"
-            for command in (f"write {source} {destination}",
-                            f"set_inode_field {destination} mode 0100755"):
-                subprocess.run([debugfs, "-w", "-R", command, target],
-                               check=True, timeout=20)
-            if subprocess.check_output([debugfs, "-R", f"cat {destination}", target],
-                                       timeout=20) != source.read_bytes():
-                raise RuntimeError(f"candidate observer readback failed: {name}")
+            install_observer(debugfs, target, source, destination)
+        install_observer(debugfs, target, HERE / "native-smb-ab-trial-watchdog.sh",
+                         "/etc/init.d/S99zzretrywatchdog")
     # The new file changes allocated metadata in the first half. Also
     # distinguish the tail without changing any ext4 allocation metadata.
     info = subprocess.check_output([debugfs, "-R", "stats", payload / "payload"],

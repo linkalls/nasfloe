@@ -82,9 +82,14 @@ def watchdog_reboot(command, work, sequence):
                     vm.kill()
                     vm.wait(timeout=5)
     trace = serial.read_bytes()
-    pos = [trace.find(marker) for marker in sequence]
-    if (any(v < 0 for v in pos) or pos != sorted(set(pos)) or
-            any(trace.count(m) != 1 for m in (TRIAL, WATCHDOG, PRIOR, LOGIN)) or
+    cursor = 0
+    for marker in sequence:
+        pos = trace.find(marker, cursor)
+        if pos < 0:
+            raise RuntimeError(f"missing watchdog marker {marker!r}:\n"
+                               f"{trace[-12000:].decode(errors='replace')}")
+        cursor = pos + len(marker)
+    if (any(trace.count(m) != 1 for m in (TRIAL, WATCHDOG, PRIOR, LOGIN)) or
             any(m in trace for m in (ACK, TEMP_SYNCED, PUBLISHED_SYNCED, REJECTED, PANIC, PROMOTED))):
         raise RuntimeError(f"unexpected serial watchdog path:\n{trace[-12000:].decode(errors='replace')}")
     log = [json.loads(line) for line in events.read_text().splitlines() if line]

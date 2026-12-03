@@ -223,6 +223,25 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                 raise RuntimeError("expected one measured trial B memory observation")
             good_boot("after-healthy-one-shot")
             good_boot("healthy-one-shot-repeat")
+
+            # The exact guest-written payload first sees the preserved
+            # settings in B, then deliberately stops serving a real
+            # virtual watchdog. Require QMP proof of a device reset and
+            # a return to A inside that same VM, without host rearming.
+            from native_smb_ab_guest import WATCHDOG, watchdog_reboot
+
+            install_config(0, init="nasfloe_retry_watchdog=1")
+            expected = arm()
+            watchdog_reboot(command, work, (
+                TRIAL, b, ro_root, same_state,
+                b"NASFLOE_NATIVE_TRIAL_SETTINGS_OK", WATCHDOG,
+                PRIOR, a, ro_root, same_state,
+                b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA", LOGIN,
+            ))
+            verify_consumed(expected)
+            good_boot("after-retry-watchdog")
+            print(f"NASFLOE_NATIVE_RETRIED_B_WATCHDOG_OK bus={bus} ram_mib={memory} "
+                  "rollback=A esp_flag_bytes_changed=1", flush=True)
             if digest(source) != baseline:
                 raise RuntimeError("one-shot trial changed its staged input")
             print(f"NASFLOE_NATIVE_RETRIED_B_ONCE_OK bus={bus} "

@@ -670,10 +670,19 @@ The one-shot marker is consumed, and the next two cold boots select
 A. The host arms the one-shot in the fixture ESP. Nothing is promoted
 or written by a production updater.
 
+The retried payload also contains a fixture-only watchdog observer.
+A separate one-shot boots those same signed bytes, confirms the
+preserved settings in B, and then stops feeding the virtual i6300ESB.
+The harness requires exactly one QMP watchdog event followed by a reset
+and A's normal login in the same QEMU process. Only the consumed
+one-shot flag byte may differ, and a further cold boot must stay on A.
+This tests the full chain at 256 MiB, not a shipped hardware watchdog
+or durable promotion mechanism.
+
 This chain is also exercised with `--ram 160` on SATA and VirtIO.
 The same packaged image and OVMF configuration reached stock login
 at 160, 192 and 256 MiB, but EFI failed to decompress the kernel
-at 128 and 144 MiB, before any update test started. The full chain
+at 128 and 144 MiB, before any update test started. The staging and healthy one-shot path
 was checked at 160 and 256 MiB. These are VM observations, not a
 physical hardware minimum or a claim that all smaller builds fail.
 
