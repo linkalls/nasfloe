@@ -124,8 +124,11 @@ observe_target() {
     awk -v dev="$target_dev" 'NF {seen=1} $3==dev {busy=1}
         END {if (!seen || busy) exit 1}' /proc/self/mountinfo || return 1
     /usr/bin/nasfloe-update-verify --observe-swap "$target_dev" "$disk_dev" || return 1
+    # Check both: the partition can be independently read-only, while
+    # the whole device can acquire a read-only policy after discovery.
+    [ "$(cat "$target/ro")" = 0 ] && [ "$(cat "$disk/ro")" = 0 ] || return 1
     # Include device and extent identity in the internal comparison snapshot.
-    printf '%s %s %s %s %s %s\n' "$inactive" "$((sectors * 512))" "$target_dev" "$start" "$disk_sectors" "$disk_sequence"
+    printf '%s %s %s %s %s %s %s\n' "$inactive" "$((sectors * 512))" "$target_dev" "$start" "$disk_dev" "$disk_sectors" "$disk_sequence"
 }
 snapshot=$(observe_target 2>/dev/null) || {
     printf 'inactive_slot_observation=unverified\n'

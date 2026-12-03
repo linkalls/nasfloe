@@ -690,3 +690,17 @@ it still confers no write permission or exclusive claim.
 regular file. Add `--unrelated` to attach the swap fixture separately
 instead of using the inactive slot. The host compares all disk bytes after
 the guest activates and deactivates swap. Never use a real disk for this test.
+
+The observer also withholds the inactive slot and any candidate-fit
+result unless both the partition and its parent disk report
+`ro=0` in sysfs. A missing or unreadable flag is not treated as
+writable. The check runs before and after verifying a candidate;
+this is still an observation, not authority to write or a lock.
+
+`python3 tests/native-smb-ab-block-ro.py OUT OVMF_CODE OVMF_VARS --bus sata`
+(or `virtio`) injects the current observer, verifier, disposable signed
+candidate, and test-only flag toggle into a copied A image. On both
+buses the valid candidate fits initially, is withheld when either the
+target partition or its parent is marked read-only, and fits again
+after the flag is cleared. The runner checks that the guest boot
+changed no disk bytes. Use only the disposable VM fixture.
