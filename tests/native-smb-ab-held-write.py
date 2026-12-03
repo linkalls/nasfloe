@@ -92,6 +92,7 @@ def main():
     parser.add_argument("ovmf_vars", type=Path)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--bus", choices=("virtio", "sata"), default="virtio")
+    parser.add_argument("--ram", type=int, choices=(128, 144, 160, 192, 256), default=256)
     parser.add_argument("--signed", action="store_true", help="test signed full-slot staging")
     parser.add_argument("--power-cut", action="store_true",
                         help="stop the VM midway through a signed staging write and reboot")
@@ -119,7 +120,7 @@ def main():
     b_start, b_size, _, _ = parts[3]
     if a_size != b_size or b_size != 80 * 1024**2:
         raise RuntimeError("unexpected slot geometry")
-    settings = (cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), 256, cfg.bus)
+    settings = (cfg.ovmf_code.resolve(), cfg.ovmf_vars.resolve(), cfg.ram, cfg.bus)
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     # Run stock first: no writer, no observer, normal locked login and no disk writes.
     boot(qemu, image, *settings, False, state_check="mounted-stock")
@@ -232,7 +233,7 @@ def main():
             if written[3][3] != hashlib.sha256(candidate).digest():
                 raise RuntimeError("trial input is not the exact signed guest-written B")
             exercise_trial(HERE.parent, stage, disk, build, settings[0], vars_file,
-                           state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus)
+                           state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus, memory=cfg.ram)
 
         def retry_valid(disk, vars_file):
             # Require a fresh signed staging run, not merely the

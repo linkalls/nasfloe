@@ -669,3 +669,10 @@ partition, then boots healthy B and reads the same fixture settings.
 The one-shot marker is consumed, and the next two cold boots select
 A. The host arms the one-shot in the fixture ESP. Nothing is promoted
 or written by a production updater.
+
+This chain is also exercised with `--ram 160` on SATA and VirtIO.
+The same packaged image and OVMF configuration reached stock login
+at 160, 192 and 256 MiB, but EFI failed to decompress the kernel
+at 128 and 144 MiB, before any update test started. The full chain
+was checked at 160 and 256 MiB. These are VM observations, not a
+physical hardware minimum or a claim that all smaller builds fail.

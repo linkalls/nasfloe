@@ -55,8 +55,9 @@ def boot(command, required, forbidden, final, once=()):
     return log
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata"):
-    if bus not in ("sata", "virtio") or (once_only and (ready_release is None or guest_ready)):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256):
+    if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
+            or (once_only and (ready_release is None or guest_ready))):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -98,7 +99,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     install_config(0)
 
     command = [
-        qemu, "-machine", "q35,accel=tcg", "-m", "256", "-nodefaults",
+        qemu, "-machine", "q35,accel=tcg", "-m", str(memory), "-nodefaults",
         "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
         "-no-reboot", "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
@@ -122,9 +123,13 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             if not verify_counter or floor not in (1, 2):
                 raise ValueError("invalid fixture floor assertion")
             markers = (f"NASFLOE_NATIVE_TEST_FLOOR={floor} effective={floor}".encode(),) + markers
+        forbidden = (TRIAL, b, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
+        if once_only:
+            markers += (b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA",)
+            forbidden += (b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STOCK_FAILED",
+                          b"NASFLOE_STATE_FAILED")
         before = digest(disk)
-        boot(command, (PRIOR, a, ro_root, same_state) + markers + (LOGIN,),
-             (TRIAL, b, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2"), LOGIN)
+        boot(command, (PRIOR, a, ro_root, same_state) + markers + (LOGIN,), forbidden, LOGIN)
         if digest(disk) != before:
             raise RuntimeError(f"{label} changed the disk")
         print(f"NASFLOE_NATIVE_TRIAL_A_OK {label}", flush=True)
@@ -213,15 +218,15 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                            extra=(b"NASFLOE_NATIVE_TRIAL_SETTINGS_OK",) if once_only else ())
         verify_consumed(expected)
         if once_only:
-            memory = re.findall(rb"^MemAvailable:\s+([0-9]+) kB", log, re.M)
-            if len(memory) != 1:
+            available = re.findall(rb"^MemAvailable:\s+([0-9]+) kB", log, re.M)
+            if len(available) != 1:
                 raise RuntimeError("expected one measured trial B memory observation")
             good_boot("after-healthy-one-shot")
             good_boot("healthy-one-shot-repeat")
             if digest(source) != baseline:
                 raise RuntimeError("one-shot trial changed its staged input")
             print(f"NASFLOE_NATIVE_RETRIED_B_ONCE_OK bus={bus} "
-                  f"mem_available_kib={int(memory[0])} esp_flag_bytes_changed=1", flush=True)
+                  f"ram_mib={memory} mem_available_kib={int(available[0])} esp_flag_bytes_changed=1", flush=True)
             return
         outside_before = outside_esp()
         # The host harness records the checked result on this throwaway ESP.
