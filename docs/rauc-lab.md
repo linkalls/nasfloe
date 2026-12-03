@@ -95,10 +95,63 @@ with Nasfloe's test machinery, **not** with RAUC. These tests validate the
 kernel and bundle path separately; they do not prove that RAUC can stage a
 real Nasfloe update or safely change the boot choice.
 
+### Slot mapping on a native disk
+
+Run the read-only slot-status fixture from a current native Buildroot output
+and the RAUC target build. It generates temporary GPT images and boots them
+with OVMF, without injecting a kernel or attaching a network. It loads the
+RAUC executable and dependencies from a second, read-only fixture image
+instead of adding it to a shipped root filesystem:
+
+```sh
+python3 -B tests/rauc-native-slot-status.py \
+  --native-build /path/to/native-buildroot-output \
+  --rauc-target "$PWD/out-rauc-lab/target" \
+  --ovmf-code /path/to/OVMF_CODE_4M.fd --ovmf-vars /path/to/OVMF_VARS_4M.fd
+```
+
+The fixture matches the mounted root, its sibling partition, and the GPT
+extents and ext4 identities of the host-built image. It then checks RAUC's
+reported booted and inactive slots against Nasfloe's read-only observation.
+Without the booted partition's PARTUUID symlink, RAUC must refuse to report
+slot status rather than assume that its first configured device is active.
+The aliases here live in the VM's devtmpfs, and a second copied fixture
+changes the loader order to observe B. Neither action is RAUC activation.
+Both observed boots must leave the complete system disk and the separate
+read-only image unchanged. This mode never calls `install`.
+
+### Staging in a disposable guest
+
+Add `--host-rauc "$PWD/out-rauc-lab/host/bin/rauc"` to the command above
+and use a native build with the lab kernel to exercise RAUC's actual
+`install` path. This test creates a verity bundle containing a test copy
+of the 80 MiB B filesystem. The private signing keys stay on the host.
+The system config uses `bootloader=noop`, `activate-installed=false`, a
+RAM-only status directory, and requires the verity precheck. These
+settings are specific to this fixture, not a bootloader integration.
+
+The guest first verifies its mounted root and shared state, identifies the
+inactive sibling, and checks that an inactive slot with a live read-only
+mount is withheld by Nasfloe's preflight before RAUC is called. It then
+requires an unrelated signing key and a corrupt payload to be rejected,
+checking the entire guest system disk for changes after each attempt.
+For a good bundle it checks the staged slot SHA-256. The host independently
+requires a byte-for-byte match across the whole GPT image, substituting
+only the B extent. The reboot must still choose A, and the shared state
+marker must survive. A separate copy explicitly booted into B by the host
+checks that the actual staged filesystem is bootable and contains the new
+marker. That last boot is **not** an updater-driven activation.
+
+The harness has no live storage or network and exposes no install command
+in standard Nasfloe. The read-only preflight is not a production exclusive
+block claim or an anti-rollback policy. Production staging and activation
+still need race-safe exclusion, signing policy, interruption/recovery tests
+with the actual RAUC writer, and a verified boot-state adapter.
+
 Before considering a new update command:
 
-1. Verify the target can accept a test-signed verity bundle offline and
-   reject an untrusted signer or changed payload.
+1. Extend the disposable staging test with wrong-board, stale-release
+   and power-loss cases without weakening the signature/verity checks.
 2. Exercise both A-to-B and B-to-A in a disposable UEFI VM, including a
    failed trial, interrupted staging and interrupted acknowledgement.
    RAUC's GRUB order and slot variables differ from the existing fixture.

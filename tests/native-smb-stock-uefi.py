@@ -23,9 +23,14 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
         shutil.copyfile(image, disk)
         shutil.copyfile(variables, var)
         before = digest(disk)
-        if fixture_change is not None or fixture_media is not None:
-            if not observer or slot != "A" or state_check != "mounted" or no_boot or not fixture_log:
-                raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
+        if fixture_media is not None and (
+                not observer or slot not in ("A", "B") or state_check != "mounted"
+                or no_boot or not fixture_log):
+            raise ValueError("read-only fixture media requires an observed native boot and serial result")
+        if fixture_change is not None and (
+                not observer or slot != "A" or state_check != "mounted"
+                or no_boot or not fixture_log):
+            raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
         if after_power_cut is not None and (fixture_change is None or fixture_media is None):
             raise ValueError("power cut requires an expected write and read-only input")
         if fixture_retry is not None and (fixture_retry not in ("valid", "invalid")
@@ -70,7 +75,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             try:
                 with selectors.DefaultSelector() as sel:
                     sel.register(proc.stdout, selectors.EVENT_READ)
-                    until = time.monotonic() + 75
+                    until = time.monotonic() + (150 if fixture_change and len(fixture_change[1]) > 1024**2 else 75)
                     while time.monotonic() < until:
                         if not sel.select(timeout=1):
                             continue
