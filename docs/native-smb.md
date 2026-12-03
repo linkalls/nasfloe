@@ -571,8 +571,8 @@ update installer is enabled.
 ### Linux block claim experiment (test only)
 
 `tests/native-smb-exclusive-claim.py` builds a static probe and boots an
-isolated, 256 MiB x86-64 VM with a disposable, read-only two-partition
-virtio disk. Use a kernel with ext4 and virtio PCI support, a static BusyBox,
+isolated, 256 MiB x86-64 VM with two byte-identical, read-only two-partition
+virtio disks. Use a kernel with ext4 and virtio PCI support, a static BusyBox,
 a compiler with static libc, QEMU and mkfs.ext4. If the kernel uses a
 virtio-blk module, pass the matching module with `--module`.
 
@@ -583,11 +583,14 @@ python3 tests/native-smb-exclusive-claim.py --kernel /path/to/bzImage \
 
 The probe checks that an ext4 mount prevents an exclusive claim on the
 mounted partition and its whole disk, but allows a claim on the inactive
-sibling. It reads the held descriptor's device number, disk sequence and
-capacity, excludes a competing claim and mount while held, and verifies
-that the inactive partition is mountable again after release. A
+sibling. It also refuses a partition mounted after initial observation and
+compares the held descriptor's device number, disk sequence and capacity
+with that observation. The probe rejects the same-sized partition on the
+byte-identical second disk, including its duplicate filesystem UUID. It
+then excludes a competing claim and mount while held and verifies that
+the inactive partition is mountable again after release. A
 non-exclusive read-only raw open still succeeds during the claim: this
 mechanism is not a global lock. No writer is tested or shipped; these
 checks are not proof of a safe update transaction. This harness directly
 boots a Linux kernel, not the packaged UEFI image, and checks the whole
-virtual disk hash before and after the guest run.
+virtual disk hashes before and after the guest run.

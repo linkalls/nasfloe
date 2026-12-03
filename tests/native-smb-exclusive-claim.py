@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import lzma
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -21,7 +22,7 @@ for module in /modules/*; do
 done
 /bin/busybox grep "^MemAvailable:" /proc/meminfo
 n=0
-while [ ! -b /dev/vda2 ] && [ "$n" -lt 15 ]; do
+while { [ ! -b /dev/vda2 ] || [ ! -b /dev/vdb2 ]; } && [ "$n" -lt 15 ]; do
   /bin/busybox sleep 1
   n=$((n + 1))
 done
@@ -85,20 +86,23 @@ def main():
             mbr[510:] = b"\x55\xaa"
             f.seek(0)
             f.write(mbr)
+        clone = d / "clone"
+        shutil.copyfile(disk, clone)
         before = hashlib.sha256(disk.read_bytes()).hexdigest()
         r = subprocess.run([a.qemu, "-machine", "q35,accel=tcg", "-m", "256M", "-display", "none",
                             "-vga", "none", "-nic", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
                             "-kernel", str(a.kernel.resolve()), "-initrd", str(cpio),
                             "-append", "console=ttyS0 rdinit=/init",
-                            "-drive", f"if=virtio,format=raw,readonly=on,file={disk}"],
+                            "-drive", f"if=virtio,format=raw,readonly=on,file={disk}",
+                            "-drive", f"if=virtio,format=raw,readonly=on,file={clone}"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, timeout=90)
         print(r.stdout, end="")
         if r.returncode or "NASFLOE_CLAIM_PASS" not in r.stdout:
             raise SystemExit("exclusive claim guest test did not pass")
-        if hashlib.sha256(disk.read_bytes()).hexdigest() != before:
+        if any(hashlib.sha256(p.read_bytes()).hexdigest() != before for p in (disk, clone)):
             raise SystemExit("fixture disk changed")
-        print(f"unchanged_virtual_disk={before} bytes={disk.stat().st_size}")
+        print(f"unchanged_virtual_disks={before} bytes_each={disk.stat().st_size}")
 
 
 if __name__ == "__main__":

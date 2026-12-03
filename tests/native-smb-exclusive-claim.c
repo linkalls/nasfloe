@@ -22,11 +22,34 @@ static int claim(const char *path)
     return open(path, O_RDONLY | O_EXCL | O_NOFOLLOW | O_CLOEXEC);
 }
 
+struct identity {
+    dev_t rdev;
+    uint64_t seq;
+    uint64_t size;
+};
+
+static int inspect_fd(int fd, struct identity *id)
+{
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISBLK(st.st_mode) ||
+        ioctl(fd, BLKGETDISKSEQ, &id->seq) < 0 || id->seq == 0 ||
+        ioctl(fd, BLKGETSIZE64, &id->size) < 0 || id->size == 0)
+        return -1;
+    id->rdev = st.st_rdev;
+    return 0;
+}
+
+static int matches(const struct identity *expected, const struct identity *held)
+{
+    return expected->rdev == held->rdev && expected->seq == held->seq &&
+           expected->size == held->size;
+}
+
 int main(void)
 {
     const char *a = "/dev/vda1", *b = "/dev/vda2";
-    struct stat before, held;
-    uint64_t seq = 0, parent_seq = 0, size = 0;
+    struct identity expected, held;
+    uint64_t parent_seq = 0;
     int parent, fd, status;
     pid_t child;
 
@@ -35,17 +58,29 @@ int main(void)
     CHECK(claim("/dev/vda") == -1 && errno == EBUSY);
     puts("mounted_slot_and_parent_busy=pass");
 
-    CHECK(stat(b, &before) == 0 && S_ISBLK(before.st_mode));
+    /* Observe identity without claiming, then simulate a mount winning the race. */
+    fd = open(b, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(fd >= 0 && inspect_fd(fd, &expected) == 0 && close(fd) == 0);
+    CHECK(expected.size == 16 * 1024 * 1024);
+    CHECK(mount(b, "/b", "ext4", MS_RDONLY, "noload") == 0);
+    CHECK(claim(b) == -1 && errno == EBUSY);
+    CHECK(umount("/b") == 0);
+    puts("late_mount_after_observation_rejected=pass");
+
+    /* The other virtio disk is byte-for-byte identical, including FS UUIDs. */
+    fd = claim("/dev/vdb2");
+    CHECK(fd >= 0 && inspect_fd(fd, &held) == 0);
+    CHECK(held.size == expected.size && held.rdev != expected.rdev &&
+          held.seq != expected.seq && !matches(&expected, &held));
+    CHECK(close(fd) == 0);
+    puts("identical_clone_rejected=pass");
+
     fd = claim(b);
-    CHECK(fd >= 0);
-    CHECK(fstat(fd, &held) == 0 && S_ISBLK(held.st_mode));
-    CHECK(before.st_rdev == held.st_rdev);
-    CHECK(ioctl(fd, BLKGETSIZE64, &size) == 0 && size == 16 * 1024 * 1024);
-    CHECK(ioctl(fd, BLKGETDISKSEQ, &seq) == 0 && seq != 0);
+    CHECK(fd >= 0 && inspect_fd(fd, &held) == 0 && matches(&expected, &held));
     parent = open("/dev/vda", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     CHECK(parent >= 0 && ioctl(parent, BLKGETDISKSEQ, &parent_seq) == 0);
-    CHECK(parent_seq == seq && close(parent) == 0);
-    printf("inactive_identity=pass diskseq=%" PRIu64 " size=%" PRIu64 "\n", seq, size);
+    CHECK(parent_seq == held.seq && close(parent) == 0);
+    printf("inactive_identity=pass diskseq=%" PRIu64 " size=%" PRIu64 "\n", held.seq, held.size);
 
     child = fork();
     CHECK(child >= 0);
