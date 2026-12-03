@@ -22,6 +22,8 @@ COPY_SYNCED = b"NASFLOE_NATIVE_SETTINGS_COPY_SYNCED"
 V2_SYNCED = b"NASFLOE_NATIVE_SETTINGS_V2_SYNCED"
 READ_V1 = b"NASFLOE_NATIVE_SETTINGS_V1_READABLE"
 READ_V2 = b"NASFLOE_NATIVE_SETTINGS_V2_READABLE"
+READ_EDITED = b"NASFLOE_NATIVE_SETTINGS_V2_EDIT_READABLE"
+EDIT_SYNCED = b"NASFLOE_NATIVE_SETTINGS_V2_EDIT_SYNCED"
 
 
 
@@ -167,7 +169,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
             out.flush()
             os.fsync(out.fileno())
 
-    def snapshot_state(expected_outside):
+    def snapshot_state(expected_outside=None):
         # Substitute old state bytes only in the hash. Outside p3, the
         # single consumed trial-flag change must be the only difference.
         masked = hashlib.sha256()
@@ -185,15 +187,17 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
             masked.update(before)
             while block := raw.read(1024**2):
                 masked.update(block)
-        if masked.hexdigest() != expected_outside:
+        outside = masked.hexdigest()
+        if expected_outside is not None and outside != expected_outside:
             raise RuntimeError("guest wrote outside its state extent")
         state.write_bytes(blob)
+        return outside
 
     def read_file(name):
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
 
-    def check_schema(expected):
+    def check_schema(expected, label="keep-me"):
         if not settings_migration:
             return
         if read_file("settings-v1.db") != v1.read_bytes():
@@ -210,7 +214,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
             if (handle.execute("PRAGMA user_version").fetchone() != (2,) or
                 handle.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or
                 handle.execute("SELECT id, setting_value FROM config ORDER BY id").fetchall() !=
-                    [("sharing_mode", "read-only"), ("volume_label", "keep-me")]):
+                    [("sharing_mode", "read-only"), ("volume_label", label)]):
                 raise RuntimeError("bad SQLite v2 migration")
 
     def check_retry_settings():
@@ -376,6 +380,49 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     if settings_migration:
         print("NASFLOE_NATIVE_SETTINGS_MIGRATION_OK rollback=A promoted=B v1_byte_identical=true",
               flush=True)
+
+    if settings_migration:
+        # Exercise a genuine post-commit edit in B, without rearming a
+        # trial. The same acknowledged B is booted with a fixture-only flag.
+        root_tail = "rootflags=noload ro rootwait "
+        if loader.count(root_tail) != 1:
+            raise RuntimeError("unexpected fixture promotion entry")
+        edit_loader = loader.replace(root_tail,
+                                     f"{root_tail}{acknowledge} nasfloe_guest_settings_edit=1 ")
+        install_config(0, init="", promotion=edit_loader)
+        outside = snapshot_state()
+        pristine_v2 = read_file("settings-v2.db")
+        boot(command, (PROMOTED, b, ro_root, READONLY, same_state, READ_V2, SLOT_B, EDIT_SYNCED, LOGIN),
+             (TRIAL, PANIC, PRIOR, ACK, REJECTED, READ_EDITED), LOGIN, once=(PROMOTED, EDIT_SYNCED))
+        snapshot_state(outside)
+        check_schema("v2", label="edited-in-b")
+        changed_v2 = read_file("settings-v2.db")
+        if (changed_v2 == pristine_v2 or read_file("boot-good.env") != env_block(confirmation)):
+            raise RuntimeError("normal settings edit did not preserve the acknowledged attempt")
+        tool(e2fsck, "-fn", state)
+
+        def choose(promotion):
+            old_id, old_parts = inspect_native_ab(disk)
+            install_config(0, init="", promotion=promotion)
+            new_id, new_parts = inspect_native_ab(disk)
+            if new_id != old_id or new_parts[1:] != old_parts[1:]:
+                raise RuntimeError("manual slot choice changed bytes outside the ESP")
+
+        # A reads the older v1 values, not a silently converted copy of v2.
+        # Going back to B must return the newer, edited database unchanged.
+        choose("")
+        good_boot("manual-a-after-b-edit", extra=old_read)
+        choose(loader)
+        after = digest(disk)
+        check_health(boot, command, b, ro_root, same_state, release, promoted=True, extra=(READ_EDITED,))
+        if digest(disk) != after:
+            raise RuntimeError("reboot to edited B changed the disk")
+        snapshot_state()
+        if read_file("settings-v2.db") != changed_v2:
+            raise RuntimeError("recovering B lost the later settings edit")
+        check_schema("v2", label="edited-in-b")
+        print("NASFLOE_NATIVE_SETTINGS_DIVERGENCE_OK rollback=A_prior_values "
+              "recovery=B_edited_values v1_byte_identical=true", flush=True)
 
     if verify_counter:
         # Select A with the already-taken test boot route; do not alter

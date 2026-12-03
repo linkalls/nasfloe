@@ -43,12 +43,12 @@ static void run(sqlite3 *db, const char *sql)
     if (sqlite3_exec(db, sql, NULL, NULL, NULL) != SQLITE_OK) fail();
 }
 
-static void check(sqlite3 *db, int v2)
+static void check(sqlite3 *db, int v2, const char *label)
 {
     value(db, "PRAGMA integrity_check", "ok");
     value(db, "SELECT CAST(user_version AS TEXT) FROM pragma_user_version", v2 ? "2" : "1");
     value(db, v2 ? "SELECT setting_value FROM config WHERE id='volume_label'" :
-                  "SELECT value FROM settings WHERE name='volume_label'", "keep-me");
+                  "SELECT value FROM settings WHERE name='volume_label'", label);
     value(db, v2 ? "SELECT setting_value FROM config WHERE id='sharing_mode'" :
                   "SELECT value FROM settings WHERE name='sharing_mode'", "read-only");
     if (v2) {
@@ -61,15 +61,26 @@ static void check(sqlite3 *db, int v2)
 int main(int argc, char **argv)
 {
     if (argc != 2) fail();
-    if (!strcmp(argv[1], "check-v1") || !strcmp(argv[1], "check-v2")) {
-        int v2 = !strcmp(argv[1], "check-v2");
+    int changed = !strcmp(argv[1], "check-v2-edited");
+    if (!strcmp(argv[1], "check-v1") || !strcmp(argv[1], "check-v2") || changed) {
+        int v2 = strcmp(argv[1], "check-v1") != 0;
         sqlite3 *db = readonly(v2 ? "file:" V2 "?immutable=1" : "file:" V1 "?immutable=1");
-        check(db, v2);
+        check(db, v2, changed ? "edited-in-b" : "keep-me");
+        return sqlite3_close(db) != SQLITE_OK;
+    }
+    if (!strcmp(argv[1], "edit-v2")) {
+        sqlite3 *db = NULL;
+        if (sqlite3_open_v2(V2, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) != SQLITE_OK)
+            fail();
+        check(db, 1, "keep-me");
+        run(db, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;"
+                "UPDATE config SET setting_value='edited-in-b' WHERE id='volume_label'; COMMIT;");
+        check(db, 1, "edited-in-b");
         return sqlite3_close(db) != SQLITE_OK;
     }
     if (strcmp(argv[1], "stage")) fail();
     sqlite3 *src = readonly("file:" V1 "?immutable=1"), *dst = NULL;
-    check(src, 0);
+    check(src, 0, "keep-me");
     int fd = open(TMP, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0 || close(fd) ||
         sqlite3_open_v2(TMP, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) != SQLITE_OK)
@@ -82,6 +93,6 @@ int main(int argc, char **argv)
              "ALTER TABLE config RENAME COLUMN name TO id;"
              "ALTER TABLE config RENAME COLUMN value TO setting_value;"
              "PRAGMA user_version=2; COMMIT;");
-    check(dst, 1);
+    check(dst, 1, "keep-me");
     return sqlite3_close(dst) != SQLITE_OK;
 }

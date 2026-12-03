@@ -731,9 +731,19 @@ cases A boots read-only and queries the same original values through the
 version 1 schema; the harness compares the exact original database bytes.
 A durable acknowledgement instead selects B, which reads version 2 on
 two cold boots even when the VM was cut after its acknowledgement sync.
+The same fixture then boots acknowledged B, changes a volume label in
+v2 within that guest, and syncs it. A manual fixture selection of A
+retains the newer database but reads the old label from v1. Selecting
+B again reads the edited label and the exact edited database bytes.
+Each selection changes only the fixture ESP; the two read-only boots
+do not change state. A production rollback must explicitly tell the
+operator when settings will be older, and should not enable a service
+against potentially stale security-sensitive settings without checking
+policy. Never imply that rollback merges or backports changes.
+
 This tests the ordering and isolation pattern, not a shipped SQLite
-schema, production migration, live-traffic consistency, or an automatic
-downgrade of settings edited later under B.
+schema, production migration, live-traffic consistency or an automatic
+downgrade.
 
 This chain is also exercised with `--ram 160` on SATA and VirtIO.
 The same packaged image and OVMF configuration reached stock login

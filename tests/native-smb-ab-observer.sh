@@ -60,8 +60,12 @@ if [ -x /opt/nasfloe-settings-fixture ] && [ -f "$state/settings-v1.db" ]; then
         /opt/nasfloe-settings-fixture check-v1
         echo NASFLOE_NATIVE_SETTINGS_V1_READABLE
     elif [ -f "$state/settings-v2.db" ]; then
-        /opt/nasfloe-settings-fixture check-v2
-        echo NASFLOE_NATIVE_SETTINGS_V2_READABLE
+        if /opt/nasfloe-settings-fixture check-v2 2>/dev/null; then
+            echo NASFLOE_NATIVE_SETTINGS_V2_READABLE
+        else
+            /opt/nasfloe-settings-fixture check-v2-edited
+            echo NASFLOE_NATIVE_SETTINGS_V2_EDIT_READABLE
+        fi
     fi
 fi
 if [ -f /etc/nasfloe-native-test-release ]; then

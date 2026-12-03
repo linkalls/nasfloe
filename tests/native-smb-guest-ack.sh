@@ -64,10 +64,30 @@ if grep -qw nasfloe_guest_ack_watchdog=1 /proc/cmdline; then
     echo NASFLOE_NATIVE_GUEST_ACK_WATCHDOG_ARMED
     while :; do sleep 1; done
 fi
+# An already acknowledged B can perform one deliberate lab-only edit.
+# Require the exact current acknowledgement before making the mount writable.
+edit=0
+if grep -qw nasfloe_guest_settings_edit=1 /proc/cmdline; then
+    [ -f "$point/boot-good.env" ] && [ ! -L "$point/boot-good.env" ] &&
+        cmp -s /etc/nasfloe-native-test-good-env "$point/boot-good.env" ||
+        fail unacknowledged-settings-edit
+    edit=1
+fi
 umount "$point" || fail unmount
 mount -t ext4 -o rw,nodev,nosuid,noexec "$dev" "$point" || fail readonly-transition
 trap 'umount "$point" || echo NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED' EXIT
 umask 077
+if [ "$edit" = 1 ]; then
+    /opt/nasfloe-settings-fixture edit-v2 || fail edit-settings
+    sync
+    umount "$point" || fail edited-unmount
+    trap - EXIT
+    mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$dev" "$point" || fail readonly-restore
+    [ "$(mount_id "$point")" = "$state_id" ] || fail readonly-readback
+    /opt/nasfloe-settings-fixture check-v2-edited || fail edited-readback
+    echo NASFLOE_NATIVE_SETTINGS_V2_EDIT_SYNCED
+    exit 0
+fi
 # Optional fixture transition. The old database is never a write target.
 # The new database is committed on a per-schema copy before boot-good.
 if grep -qw nasfloe_guest_ack_schema=1 /proc/cmdline; then
