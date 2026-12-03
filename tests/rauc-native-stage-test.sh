@@ -3,7 +3,7 @@
 stage_fixture() {
     if [ -f "$mnt/reverse-stage" ]; then
         [ "$slot" = B ] && [ "$inactive" = A ] && [ "$active" = "$b" ] && [ "$alt" = "$a" ] || return 1
-        [ ! -f "$mnt/exclusive-busy-test" ] && [ ! -f "$mnt/interrupted-retry" ] || return 1
+        [ ! -f "$mnt/exclusive-busy-test" ] || return 1
         target_part=2
     else
         [ "$slot" = A ] && [ "$inactive" = B ] && [ "$active" = "$a" ] && [ "$alt" = "$b" ] || return 1

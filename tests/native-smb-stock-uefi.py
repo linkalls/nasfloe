@@ -141,7 +141,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             from fixture_gpt import inspect_native_ab
 
             _, parts = inspect_native_ab(image)
-            if (not fixture_media or cut_block_write or after_power_cut is not None
+            if (not fixture_media or (after_power_cut is not None and not cut_block_write)
                     or partuuid != parts[3][2] or fixture_change[0] != parts[1][0]
                     or len(fixture_change[1]) != parts[1][1]):
                 raise ValueError("reverse fixture must replace precisely the verified inactive A extent")

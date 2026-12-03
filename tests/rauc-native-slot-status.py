@@ -180,9 +180,9 @@ def main():
     p.add_argument("--readelf", default="readelf")
     p.add_argument("--host-rauc", help="also exercise actual staging in a disposable A boot; requires the lab kernel")
     p.add_argument("--mid-write-cut", action="store_true",
-                   help="also interrupt actual RAUC after the first few MiB and retry from A")
+                   help="interrupt actual RAUC after a few MiB and retry from the existing boot slot")
     p.add_argument("--trial-after-stage", action="store_true",
-                   help="exercise test-only GRUB rollback on the verified RAUC-written B")
+                   help="exercise test-only GRUB rollback after booting the verified RAUC-written slot")
     p.add_argument("--exclusive-busy", action="store_true",
                    help="check that actual RAUC refuses a competing exclusive B claim, then run staging")
     p.add_argument("--reverse-stage", action="store_true",
@@ -192,8 +192,8 @@ def main():
     args = p.parse_args()
     if (args.mid_write_cut or args.trial_after_stage or args.exclusive_busy or args.reverse_stage) and not args.host_rauc:
         p.error("--mid-write-cut, --trial-after-stage, --exclusive-busy, and --reverse-stage require --host-rauc")
-    if args.reverse_stage and (args.mid_write_cut or args.trial_after_stage or args.exclusive_busy):
-        p.error("--reverse-stage currently tests a complete isolated stage only")
+    if args.reverse_stage and args.exclusive_busy:
+        p.error("--reverse-stage does not support --exclusive-busy")
     native = args.native_build.resolve(strict=True)
     disk_boot = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))["boot"]
     target_files = runpy.run_path(str(HERE / "rauc-guest-bundle-lab.py"))["target_items"]
@@ -265,9 +265,13 @@ def main():
             start, length, _, _ = parts[1]
             candidate = stage / "bundle/rootfs.ext4"
             prepare_stage(stage, chosen_b, start, length, contents, candidate, debugfs,
-                          args.host_rauc, args.openssl, False)
+                          args.host_rauc, args.openssl, args.mid_write_cut)
             (contents / "reverse-stage").touch()
             reverse_media = make_media(native, stage, contents, "reverse-media.ext4", 128 * 1024 * 1024)
+            if args.mid_write_cut:
+                (contents / "interrupted-retry").touch()
+                reverse_retry = make_media(native, stage, contents, "reverse-retry.ext4", 128 * 1024 * 1024)
+                (contents / "interrupted-retry").unlink()
             for name in ("staged.sha256", "trusted.raucb", "tampered.raucb", "trusted.pem", "unrelated.pem"):
                 (contents / name).unlink()
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
@@ -286,12 +290,44 @@ def main():
                           fixture_media=inspect_media,
                           fixture_log=b"NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED")
                 print("NASFLOE_RAUC_NATIVE_SIGNED_REVERSE_STAGE_OK", flush=True)
+                if args.trial_after_stage:
+                    with disk.open("rb") as actual:
+                        actual.seek(parts[2][0] + 1024 + 0x68)
+                        state_uuid = str(uuid.UUID(bytes=actual.read(16)))
+                    exercise_trial(
+                        HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
+                        bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
+                        prior_slot="B", prior_markers=(
+                            b"NASFLOE_RAUC_NATIVE_STATUS_OK current=B inactive=A",
+                        ),
+                    )
+                    print("NASFLOE_RAUC_NATIVE_STAGED_A_TRIAL_FALLBACK_OK", flush=True)
 
-            disk_boot(args.qemu, chosen_b, inputs[2], inputs[3], 256, "virtio", True,
-                      state_check="mounted", slot="B", partuuid=parts[3][2],
-                      fixture_change=(start, candidate.read_bytes()), fixture_media=reverse_media,
-                      fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
-                      after_verified=boot_after_reverse)
+            def reverse_stage_boot(disk, vars_file, medium, **options):
+                disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
+                          state_check="mounted", slot="B", partuuid=parts[3][2],
+                          fixture_change=(start, candidate.read_bytes()), fixture_media=medium,
+                          **options)
+
+            def recover_reverse(disk, vars_file):
+                disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
+                          state_check="mounted", slot="B", partuuid=parts[3][2],
+                          fixture_media=media,
+                          fixture_log=b"NASFLOE_RAUC_NATIVE_STATUS_OK current=B inactive=A")
+                print("NASFLOE_RAUC_NATIVE_REVERSE_CUT_COLD_BOOT_B_OK", flush=True)
+                reverse_stage_boot(disk, vars_file, reverse_retry,
+                                   fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
+                                   after_verified=boot_after_reverse)
+                print("NASFLOE_RAUC_NATIVE_REVERSE_CUT_TRUSTED_RETRY_OK", flush=True)
+
+            if args.mid_write_cut:
+                reverse_stage_boot(chosen_b, inputs[3], reverse_media, cut_block_write=True,
+                                   fixture_log=b"NASFLOE_RAUC_NATIVE_TRUSTED_INSTALL_START",
+                                   after_power_cut=recover_reverse)
+            else:
+                reverse_stage_boot(chosen_b, inputs[3], reverse_media,
+                                   fixture_log=b"NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080",
+                                   after_verified=boot_after_reverse)
         elif args.host_rauc:
             start, length, _, _ = parts[3]
             candidate = stage / "bundle/rootfs.ext4"

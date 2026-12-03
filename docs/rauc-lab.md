@@ -187,8 +187,14 @@ and stage a signed bundle onto A. The host permits a write only across
 that full A extent, and verifies that the rest of the disk is unchanged.
 The next boot must still choose B and the original settings must survive.
 Only a separate host-selected copy boots the rewritten A to check its
-release marker. This is not a production A/B switch, and does not yet
-exercise reverse interruption or failed A activation.
+release marker. Combine `--reverse-stage` and `--mid-write-cut` to
+interrupt the real write to A, verify a mix of old and new sectors only
+in A, cold-boot B without altering the disk, and retry the same signed
+bundle. The completed A is again checked on a separate host-selected
+copy. Adding `--trial-after-stage` forces the rewritten A's init to
+fail, then checks that the same VM reboots to B with unchanged state
+and that the sole trial write was one byte in the test EFI flag.
+This is not a production A/B switch or in-guest boot acknowledgement.
 
 The interruption test models loss of a QEMU process, not loss of a physical
 drive's volatile cache. A test-only GRUB config and host-armed flag are not

@@ -56,11 +56,15 @@ def boot(command, required, forbidden, final, once=()):
 
 
 def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False,
-                   fixture_media=None, prior_markers=(), qemu_binary=None):
+                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A"):
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
             or (retry_ack is not None and (not once_only or verify_counter))
-            or (settings_migration and retry_ack is None)):
+            or (settings_migration and retry_ack is None)
+            or prior_slot not in ("A", "B")
+            or (prior_slot == "B" and (ready_release is not None or guest_ready or verify_counter
+                                      or confirmation is not None or once_only or retry_ack is not None
+                                      or settings_migration))):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
     qemu = shutil.which(qemu_binary or os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -82,7 +86,13 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     modules, = build.glob("build/grub2-*/build-x86_64-efi/grub-core")
     config, efi = work / "grub.cfg", work / "BOOTX64.EFI"
     original = (root / "tests/native-smb-ab-trial.cfg").read_text()
-    template = original.replace("@A@", a_uuid).replace("@B@", b_uuid).replace("@STATE@", state_uuid)
+    trial_slot = "B" if prior_slot == "A" else "A"
+    geometry = {"A": ("2", a_uuid), "B": ("4", b_uuid)}
+    template = original.replace("@STATE@", state_uuid)
+    for label, selected in (("PRIOR", prior_slot), ("TRIAL", trial_slot)):
+        part, uuid = geometry[selected]
+        template = (template.replace(f"@{label}_PART@", part)
+                    .replace(f"@{label}_UUID@", uuid).replace(f"@{label}_SLOT@", selected))
 
     def tool(*args):
         subprocess.run(args, check=True, timeout=20, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
@@ -126,6 +136,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         ]
     a = f"nasfloe_slot=A root=PARTUUID={a_uuid}".encode()
     b = f"nasfloe_slot=B root=PARTUUID={b_uuid}".encode()
+    prior, trial = (a, b) if prior_slot == "A" else (b, a)
     ro_root = b"Mounted root (ext4 filesystem) readonly"
     same_state = f"NASFLOE_NATIVE_STATE_UUID={state_uuid}".encode()
 
@@ -137,16 +148,16 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             if not verify_counter or floor not in (1, 2):
                 raise ValueError("invalid fixture floor assertion")
             markers = (f"NASFLOE_NATIVE_TEST_FLOOR={floor} effective={floor}".encode(),) + markers
-        forbidden = (TRIAL, b, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
+        forbidden = (TRIAL, trial, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
         if once_only:
             markers += (b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA",)
             forbidden += (b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STOCK_FAILED",
                           b"NASFLOE_STATE_FAILED")
         before = digest(disk)
-        boot(command, (PRIOR, a, ro_root, same_state) + extra + markers + (LOGIN,), forbidden, LOGIN)
+        boot(command, (PRIOR, prior, ro_root, same_state) + extra + markers + (LOGIN,), forbidden, LOGIN)
         if digest(disk) != before:
             raise RuntimeError(f"{label} changed the disk")
-        print(f"NASFLOE_NATIVE_TRIAL_A_OK {label}", flush=True)
+        print(f"NASFLOE_NATIVE_TRIAL_{prior_slot}_OK {label}", flush=True)
 
     good_boot("missing")
     env = work / "grubenv"
@@ -183,20 +194,20 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         if observed.read_bytes() != consumed or digest(disk) != expected:
             raise RuntimeError("trial must change only its single ESP flag byte")
 
-    failing_boot = (TRIAL, b, ro_root, b"Run /bin/false as init process", PANIC)
+    failing_boot = (TRIAL, trial, ro_root, b"Run /bin/false as init process", PANIC)
     expected = arm()
-    boot(command, failing_boot, (PRIOR, a, LOGIN), PANIC)
+    boot(command, failing_boot, (PRIOR, prior, LOGIN), PANIC)
     verify_consumed(expected)
-    print("NASFLOE_NATIVE_TRIAL_B_PANIC_OK esp_flag_bytes_changed=1", flush=True)
+    print(f"NASFLOE_NATIVE_TRIAL_{trial_slot}_PANIC_OK esp_flag_bytes_changed=1", flush=True)
     good_boot("rollback")
     good_boot("repeat")
 
-    # No host reset or second QEMU process between the panic and A's login.
-    # Only the trial B kernel has a nonzero panic timer.
+    # No host reset or second QEMU process between the panic and prior login.
+    # Only the trial kernel has a nonzero panic timer.
     install_config(2)
     expected = arm()
     restartable = [argument for argument in command if argument != "-no-reboot"]
-    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state) + a_counter + prior_markers + (LOGIN,),
+    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, prior, ro_root, same_state) + a_counter + prior_markers + (LOGIN,),
          (), LOGIN, once=(TRIAL, PANIC, PRIOR))
     verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)
