@@ -8,15 +8,17 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+from uuid import UUID
 
 from fixture_gpt import inspect_native_ab
 
 HERE = Path(__file__).resolve().parent
 MARKER_OFFSET = 4096
 MARKER = b"\xa5" * 512
+RETRY_RELEASE = "nasfloe-native-signed-guest-2"
 
 
-def make_signed_media(stage, candidate, build, debugfs):
+def make_signed_media(stage, candidate, build, debugfs, *, trial=False):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -28,11 +30,23 @@ def make_signed_media(stage, candidate, build, debugfs):
     payload.mkdir()
     # Add a read-back marker to the old B.ext4; the new candidate must differ.
     release_marker = stage / "release-marker"
-    release_marker.write_text("nasfloe-native-signed-guest-2\n")
+    release_marker.write_text(RETRY_RELEASE + "\n")
     (payload / "payload").write_bytes(candidate)
-    subprocess.run([debugfs, "-w", "-R",
-                    f"write {release_marker} /etc/nasfloe-signed-guest-marker",
-                    payload / "payload"], check=True, timeout=20)
+    target = payload / "payload"
+    marker_path = "/etc/nasfloe-native-test-release" if trial else "/etc/nasfloe-signed-guest-marker"
+    subprocess.run([debugfs, "-w", "-R", f"write {release_marker} {marker_path}",
+                    target], check=True, timeout=20)
+    if trial:
+        for name, order in (("state", "97"), ("stock", "98"), ("ab", "99")):
+            source = HERE / f"native-smb-{name}-observer.sh"
+            destination = f"/etc/init.d/S{order}{name}observer"
+            for command in (f"write {source} {destination}",
+                            f"set_inode_field {destination} mode 0100755"):
+                subprocess.run([debugfs, "-w", "-R", command, target],
+                               check=True, timeout=20)
+            if subprocess.check_output([debugfs, "-R", f"cat {destination}", target],
+                                       timeout=20) != source.read_bytes():
+                raise RuntimeError(f"candidate observer readback failed: {name}")
     # The new file changes allocated metadata in the first half. Also
     # distinguish the tail without changing any ext4 allocation metadata.
     info = subprocess.check_output([debugfs, "-R", "stats", payload / "payload"],
@@ -83,7 +97,11 @@ def main():
                         help="stop the VM midway through a signed staging write and reboot")
     parser.add_argument("--retry", action="store_true",
                         help="after power-cut recovery, re-verify and rewrite B from byte zero")
+    parser.add_argument("--trial-after-retry", action="store_true",
+                        help="boot the retried B once using a disposable test loader")
     cfg = parser.parse_args()
+    if cfg.trial_after_retry and not cfg.retry:
+        parser.error("--trial-after-retry requires --retry")
     if cfg.power_cut and not cfg.signed:
         parser.error("--power-cut requires --signed")
     if cfg.retry and not cfg.power_cut:
@@ -146,7 +164,8 @@ def main():
             if len(candidate) != b_size:
                 raise RuntimeError("truncated candidate slot")
             old_candidate = candidate
-            media, policy, candidate = make_signed_media(stage, candidate, build, debugfs)
+            media, policy, candidate = make_signed_media(stage, candidate, build, debugfs,
+                                                             trial=cfg.trial_after_retry)
             span = b_size // 2
             if old_candidate[:span] == candidate[:span] or old_candidate[span:] == candidate[span:]:
                 raise RuntimeError("candidate must differ in both halves")
@@ -177,6 +196,11 @@ def main():
                 raise RuntimeError("settings sentinel was not installed")
             subprocess.run([debugfs.with_name("e2fsck"), "-fn", state_fs],
                            check=True, timeout=20)
+            state_fields = subprocess.check_output([debugfs, "-R", "stats", state_fs],
+                                                   text=True, timeout=20)
+            state_fs_uuid = str(UUID(next(line.split(":", 1)[1].strip()
+                                         for line in state_fields.splitlines()
+                                         if line.startswith("Filesystem UUID:"))))
             state_bytes = state_fs.read_bytes()
             if len(state_bytes) != state_size:
                 raise RuntimeError("settings fixture changed size")
@@ -201,12 +225,22 @@ def main():
                  True, state_check="mounted", slot="A", partuuid=str(a_guid),
                  fixture_log=checkpoint, **kwargs)
 
+        def trial_after_retry(disk, vars_file):
+            from native_smb_ab_trial import exercise_trial
+
+            _, written = inspect_native_ab(disk)
+            if written[3][3] != hashlib.sha256(candidate).digest():
+                raise RuntimeError("trial input is not the exact signed guest-written B")
+            exercise_trial(HERE.parent, stage, disk, build, settings[0], vars_file,
+                           state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus)
+
         def retry_valid(disk, vars_file):
             # Require a fresh signed staging run, not merely the
             # remaining suffix. The entire B must match the payload.
             boot_stage(disk, vars_file, b"NASFLOE_NATIVE_SIGNED_GUEST_RETRY_OK",
                        fixture_change=(b_start, candidate), fixture_media=media,
-                       fixture_retry="valid")
+                       fixture_retry="valid",
+                       after_verified=trial_after_retry if cfg.trial_after_retry else None)
 
         def retry_invalid(disk, vars_file):
             boot_stage(disk, vars_file, b"NASFLOE_NATIVE_SIGNED_GUEST_REFUSED",

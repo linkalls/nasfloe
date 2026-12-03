@@ -28,10 +28,10 @@ def check_missing_state(boot, command, slot, ro_root):
     print("NASFLOE_NATIVE_HEALTH_REJECTED wrong_state", flush=True)
 
 
-def check_health(boot, command, slot, ro_root, state, release, promoted=False):
+def check_health(boot, command, slot, ro_root, state, release, promoted=False, *, extra=()):
     marker = PROMOTED if promoted else TRIAL
     alternate = TRIAL if promoted else PROMOTED
     version = f"NASFLOE_NATIVE_TEST_RELEASE={release}\r\n".encode()
-    boot(command, (marker, slot, ro_root, READONLY, STOCK, state, version, SLOT_B, LOGIN),
+    return boot(command, (marker, slot, ro_root, READONLY, STOCK, state) + extra + (version, SLOT_B, LOGIN),
          (alternate, PRIOR, PANIC, b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STATE_FAILED",
           b"NASFLOE_STOCK_FAILED"), LOGIN, once=(marker, version))

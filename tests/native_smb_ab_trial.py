@@ -52,9 +52,12 @@ def boot(command, required, forbidden, final, once=()):
         cursor = found + len(marker)
     if any(marker in log for marker in forbidden) or any(log.count(marker) != 1 for marker in once):
         raise RuntimeError(f"Unexpected boot path:\n{log.decode(errors='replace')}")
+    return log
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata"):
+    if bus not in ("sata", "virtio") or (once_only and (ready_release is None or guest_ready)):
+        raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
@@ -99,10 +102,13 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
         "-no-reboot", "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
-        "-device", "ich9-ahci,id=sata",
         "-drive", f"if=none,id=system,format=raw,cache=writethrough,file={disk}",
-        "-device", "ide-hd,drive=system,bus=sata.0,bootindex=1",
     ]
+    if bus == "sata":
+        command += ["-device", "ich9-ahci,id=sata", "-device",
+                    "ide-hd,drive=system,bus=sata.0,bootindex=1"]
+    else:
+        command += ["-device", "virtio-blk-pci,drive=system,bootindex=1"]
     a = f"nasfloe_slot=A root=PARTUUID={a_uuid}".encode()
     b = f"nasfloe_slot=B root=PARTUUID={b_uuid}".encode()
     ro_root = b"Mounted root (ext4 filesystem) readonly"
@@ -201,10 +207,22 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         verify_consumed(expected)
         good_boot("after-missing-state")
 
-        install_config(0, init="", promotion=promotion)
+        install_config(0, init="", promotion="" if once_only else promotion)
         expected = arm()
-        check_health(boot, command, b, ro_root, same_state, ready_release)
+        log = check_health(boot, command, b, ro_root, same_state, ready_release,
+                           extra=(b"NASFLOE_NATIVE_TRIAL_SETTINGS_OK",) if once_only else ())
         verify_consumed(expected)
+        if once_only:
+            memory = re.findall(rb"^MemAvailable:\s+([0-9]+) kB", log, re.M)
+            if len(memory) != 1:
+                raise RuntimeError("expected one measured trial B memory observation")
+            good_boot("after-healthy-one-shot")
+            good_boot("healthy-one-shot-repeat")
+            if digest(source) != baseline:
+                raise RuntimeError("one-shot trial changed its staged input")
+            print(f"NASFLOE_NATIVE_RETRIED_B_ONCE_OK bus={bus} "
+                  f"mem_available_kib={int(memory[0])} esp_flag_bytes_changed=1", flush=True)
+            return
         outside_before = outside_esp()
         # The host harness records the checked result on this throwaway ESP.
         # The guest neither writes the ESP nor authenticates the observation.

@@ -55,6 +55,11 @@ if [ "$slot" = A ] && printf '%s\n' "$status" | grep -qx 'inactive_slot_observat
     done
 fi
 if [ -f /etc/nasfloe-native-test-release ]; then
+    if [ "$(cat /etc/nasfloe-native-test-release)" = nasfloe-native-signed-guest-2 ]; then
+        [ "$slot" = B ]
+        [ "$(cat "$state/fixture-settings")" = volume_label=keep-me ]
+        echo NASFLOE_NATIVE_TRIAL_SETTINGS_OK
+    fi
     printf 'NASFLOE_NATIVE_TEST_RELEASE=%s\n' "$(cat /etc/nasfloe-native-test-release)"
 fi
 if [ -f /opt/nasfloe-verify-test/run.sh ]; then

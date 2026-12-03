@@ -660,3 +660,12 @@ boot, requiring a full rewrite from byte zero and exact signed bytes
 across B. Both use copies of the verified disk and firmware state
 from the preceding boot. They do not change production boot selection
 or trial the newly staged system.
+
+With `--trial-after-retry`, the signed payload includes read-only
+health observers before signing. After explicit retry has finished,
+the harness insists that the trial input is the exact guest-written
+B. A disposable test GRUB configuration rejects a mismatched state
+partition, then boots healthy B and reads the same fixture settings.
+The one-shot marker is consumed, and the next two cold boots select
+A. The host arms the one-shot in the fixture ESP. Nothing is promoted
+or written by a production updater.
