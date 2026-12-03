@@ -1,14 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Lab only: injected by the disposable native A/B fixture, never shipped. */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef STATE
 #define STATE "/run/nasfloe-state/"
+#endif
 #define V1 STATE "settings-v1.db"
 #define TMP STATE "settings-v2.tmp"
 #define V2 STATE "settings-v2.db"
@@ -19,10 +23,32 @@ static void fail(void)
     exit(1);
 }
 
-static sqlite3 *readonly(const char *uri)
+/* immutable skips locking and recovery. Restrict it to this lab's
+ * quiescent, single-file rollback-journal format. Do not clean sidecars. */
+static void require_standalone(const char *path)
 {
+    static const char *const suffixes[] = {"-wal", "-shm", "-journal"};
+    struct stat st;
+    for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; ++i) {
+        char sidecar[sizeof STATE + 32];
+        int n = snprintf(sidecar, sizeof sidecar, "%s%s", path, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof sidecar || lstat(sidecar, &st) == 0 || errno != ENOENT)
+            fail();
+    }
+    unsigned char header[20];
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        read(fd, header, sizeof header) != (ssize_t)sizeof header ||
+        memcmp(header, "SQLite format 3", 16) || header[18] != 1 || header[19] != 1 ||
+        close(fd))
+        fail();
+}
+
+static sqlite3 *readonly(const char *path, const char *uri)
+{
+    require_standalone(path);
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL) != SQLITE_OK)
+    if (sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOFOLLOW, NULL) != SQLITE_OK)
         fail();
     return db;
 }
@@ -64,11 +90,12 @@ int main(int argc, char **argv)
     int changed = !strcmp(argv[1], "check-v2-edited");
     if (!strcmp(argv[1], "check-v1") || !strcmp(argv[1], "check-v2") || changed) {
         int v2 = strcmp(argv[1], "check-v1") != 0;
-        sqlite3 *db = readonly(v2 ? "file:" V2 "?immutable=1" : "file:" V1 "?immutable=1");
+        sqlite3 *db = readonly(v2 ? V2 : V1, v2 ? "file:" V2 "?immutable=1" : "file:" V1 "?immutable=1");
         check(db, v2, changed ? "edited-in-b" : "keep-me");
         return sqlite3_close(db) != SQLITE_OK;
     }
     if (!strcmp(argv[1], "edit-v2")) {
+        require_standalone(V2);
         sqlite3 *db = NULL;
         if (sqlite3_open_v2(V2, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) != SQLITE_OK)
             fail();
@@ -79,7 +106,7 @@ int main(int argc, char **argv)
         return sqlite3_close(db) != SQLITE_OK;
     }
     if (strcmp(argv[1], "stage")) fail();
-    sqlite3 *src = readonly("file:" V1 "?immutable=1"), *dst = NULL;
+    sqlite3 *src = readonly(V1, "file:" V1 "?immutable=1"), *dst = NULL;
     check(src, 0, "keep-me");
     int fd = open(TMP, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0 || close(fd) ||

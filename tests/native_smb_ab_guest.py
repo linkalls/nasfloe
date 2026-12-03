@@ -222,6 +222,30 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
             raise RuntimeError("acknowledgement lost the original retry settings")
 
     check_retry_settings()
+    if settings_migration:
+        # A rollback-mode database can still have a pending journal. Reject
+        # the ambiguous snapshot before any writable mount or boot-good.
+        pristine = before
+        journal = work / "lab-settings-v1.db-journal"
+        journal.write_bytes(b"unresolved rollback journal\n")
+        tool(debugfs, "-w", "-R", f"write {journal} /settings-v1.db-journal", state)
+        tool(e2fsck, "-fn", state)
+        before = state.read_bytes()
+        restore_state_fixture()
+        install_config(0, init=f"{acknowledge} nasfloe_guest_ack_schema=1", promotion=loader)
+        expected = arm()
+        boot(command, (TRIAL, b, ro_root, READONLY, SLOT_B,
+                       REJECTED + b" settings-v1-preflight", LOGIN),
+             (ACK, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED), LOGIN)
+        verify_consumed(expected)
+        # verify_consumed hashes the entire disk except the consumed
+        # flag. Restore both copies of the pristine fixture for A.
+        before = pristine
+        state.write_bytes(pristine)
+        restore_state_fixture()
+        good_boot("guest-denied-settings-journal", floor=1 if verify_counter else None)
+        print("NASFLOE_NATIVE_SETTINGS_JOURNAL_REJECTED_OK", flush=True)
+
     # A stale acknowledgement for the same version from an earlier
     # attempt must not promote B after a new one-shot trial fails.
     stale = work / "previous-attempt"

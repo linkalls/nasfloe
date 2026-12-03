@@ -749,6 +749,17 @@ operator when settings will be older, and should not enable a service
 against potentially stale security-sensitive settings without checking
 policy. Never imply that rollback merges or backports changes.
 
+Before opening a lab settings snapshot with SQLite's immutable option,
+the fixture requires a regular, singly linked
+rollback-journal-format database with no `-journal`, `-wal` or `-shm`
+sidecar. It never deletes sidecars, recovers a journal, or treats a
+WAL-mode main-file copy as current. A trial with a sidecar is rejected
+on the read-only mount before acknowledgement or state writes. This is
+a fixture contract for quiescent state, not a locking protocol for an
+actively written database. Run `python3 tests/native-smb-settings-preflight.py
+<buildroot-output>` for the targeted checks, including a real committed
+WAL and a WAL main-file copy detached from it.
+
 This tests the ordering and isolation pattern, not a shipped SQLite
 schema, production migration, live-traffic consistency or an automatic
 downgrade.

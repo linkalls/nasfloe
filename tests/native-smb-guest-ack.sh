@@ -71,7 +71,10 @@ if grep -qw nasfloe_guest_settings_edit=1 /proc/cmdline; then
     [ -f "$point/boot-good.env" ] && [ ! -L "$point/boot-good.env" ] &&
         cmp -s /etc/nasfloe-native-test-good-env "$point/boot-good.env" ||
         fail unacknowledged-settings-edit
+    /opt/nasfloe-settings-fixture check-v2 || fail settings-v2-preflight
     edit=1
+elif grep -qw nasfloe_guest_ack_schema=1 /proc/cmdline; then
+    /opt/nasfloe-settings-fixture check-v1 || fail settings-v1-preflight
 fi
 umount "$point" || fail unmount
 mount -t ext4 -o rw,nodev,nosuid,noexec "$dev" "$point" || fail readonly-transition
