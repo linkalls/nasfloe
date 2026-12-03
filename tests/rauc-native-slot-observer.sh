@@ -138,7 +138,9 @@ END {
 }' "$scratch/result"
 awk '/^MemAvailable:/ { print "RAUC_NATIVE_STATUS_" $0 }' /proc/meminfo
 if [ -f "$mnt/expected-release" ]; then
-    [ "$slot" = B ]
+    staged_slot=B
+    if [ -f "$mnt/reverse-stage" ]; then staged_slot=A; fi
+    [ "$slot" = "$staged_slot" ]
     cmp /etc/nasfloe-rauc-staged "$mnt/expected-release"
     echo NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED
 fi

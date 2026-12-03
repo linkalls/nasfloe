@@ -181,6 +181,15 @@ its one flag byte. Missing, invalid, and previously consumed flags stay
 on A; subsequent cold boots also stay on A. Run it together with
 `--mid-write-cut` to cover interruption, retry, and failed trial in one test.
 
+Run the baseline command with `--host-rauc` and `--reverse-stage` to
+exercise the other direction: boot B, confirm A is the inactive sibling,
+and stage a signed bundle onto A. The host permits a write only across
+that full A extent, and verifies that the rest of the disk is unchanged.
+The next boot must still choose B and the original settings must survive.
+Only a separate host-selected copy boots the rewritten A to check its
+release marker. This is not a production A/B switch, and does not yet
+exercise reverse interruption or failed A activation.
+
 The interruption test models loss of a QEMU process, not loss of a physical
 drive's volatile cache. A test-only GRUB config and host-armed flag are not
 RAUC-controlled activation or a production updater.
@@ -195,8 +204,8 @@ Before considering a new update command:
 
 1. Extend the disposable staging test with wrong-board and stale-release
    cases without weakening the signature/verity checks.
-2. Exercise both A-to-B and B-to-A in a disposable UEFI VM, including a
-   failed trial, interrupted staging and interrupted acknowledgement.
+2. Exercise failed trials, interrupted staging, and interrupted
+   acknowledgement in both directions in a disposable UEFI VM.
    RAUC's GRUB order and slot variables differ from the existing fixture.
 3. Bind the chosen target to the uniquely verified inactive slot on the
    actual boot disk. Reject busy or ambiguous devices and compare staged

@@ -1,7 +1,14 @@
 # Source inside the disposable RAUC status observer only, after its two-path
 # checks succeed. No production invocation, no activation or state migration.
 stage_fixture() {
-    [ "$slot" = A ] && [ "$inactive" = B ] && [ "$active" = "$a" ] && [ "$alt" = "$b" ]
+    if [ -f "$mnt/reverse-stage" ]; then
+        [ "$slot" = B ] && [ "$inactive" = A ] && [ "$active" = "$b" ] && [ "$alt" = "$a" ] || return 1
+        [ ! -f "$mnt/exclusive-busy-test" ] && [ ! -f "$mnt/interrupted-retry" ] || return 1
+        target_part=2
+    else
+        [ "$slot" = A ] && [ "$inactive" = B ] && [ "$active" = "$a" ] && [ "$alt" = "$b" ] || return 1
+        target_part=4
+    fi
     cfg="$scratch/system.conf"
     grep -Fxq 'bootloader=noop' "$cfg"
     grep -Fxq 'activate-installed=false' "$cfg"
@@ -19,7 +26,7 @@ stage_fixture() {
         [ "$(readlink -f "/dev/disk/by-partuuid/$b_id")" = "$b" ] || return 1
         [ "$(awk '$5=="/" {n++;d=$3} END {if(n!=1) exit 1; print d}' /proc/self/mountinfo)" = "$root_dev" ] ||
             return 1
-        [ "$(find_part 4 B)" = "$b" ] || return 1
+        [ "$(find_part "$target_part" "$inactive")" = "$alt" ] || return 1
         [ ! -e "$scratch/mount/bundle/rootfs.ext4" ] || return 1
         run_rauc --keyring "$mnt/$1.pem" install "$mnt/$2.raucb"
     }
@@ -56,7 +63,7 @@ stage_fixture() {
     if [ ! -f "$mnt/interrupted-retry" ]; then
         before=$(hash_device "/dev/${disk##*/}")
         mkdir "$scratch/busy"
-        mount -t ext4 -o ro,noload "$b" "$scratch/busy"
+        mount -t ext4 -o ro,noload "$alt" "$scratch/busy"
         busy=$(nasfloe-update-status)
         printf '%s\n' "$busy" | grep -Fxq 'inactive_slot_observation=unverified'
         if install_fixture trusted trusted > "$scratch/busy.log" 2>&1; then exit 1; fi
@@ -76,7 +83,7 @@ stage_fixture() {
     fi
     echo NASFLOE_RAUC_NATIVE_TRUSTED_INSTALL_START
     install_fixture trusted trusted
-    [ "$(hash_device "$b")" = "$(cat "$mnt/staged.sha256")" ]
+    [ "$(hash_device "$alt")" = "$(cat "$mnt/staged.sha256")" ]
     [ "$(nasfloe-update-status)" = "$sys_status" ]
     sync
     printf 'NASFLOE_RAUC_NATIVE_STAGE_OK bytes=83886080 sha256=%s\n' "$(cat "$mnt/staged.sha256")"

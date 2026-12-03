@@ -134,9 +134,17 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                 or no_boot or not fixture_log):
             raise ValueError("read-only fixture media requires an observed native boot and serial result")
         if fixture_change is not None and (
-                not observer or slot != "A" or state_check != "mounted"
+                not observer or slot not in ("A", "B") or state_check != "mounted"
                 or no_boot or not fixture_log):
-            raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
+            raise ValueError("guest transaction requires an instrumented A/B boot and expected serial result")
+        if fixture_change is not None and slot == "B":
+            from fixture_gpt import inspect_native_ab
+
+            _, parts = inspect_native_ab(image)
+            if (not fixture_media or cut_block_write or after_power_cut is not None
+                    or partuuid != parts[3][2] or fixture_change[0] != parts[1][0]
+                    or len(fixture_change[1]) != parts[1][1]):
+                raise ValueError("reverse fixture must replace precisely the verified inactive A extent")
         if after_power_cut is not None and (fixture_change is None or fixture_media is None):
             raise ValueError("power cut requires an expected write and read-only input")
         if cut_block_write and (after_power_cut is None or fixture_change is None
@@ -146,8 +154,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                 or after_power_cut is not None or fixture_media is None):
             raise ValueError("retry requires a supported mode, read-only payload and no requested cut")
         if after_verified is not None and (after_power_cut is not None or no_boot
-                or not observer or slot != "A" or state_check != "mounted" or not fixture_log):
-            raise ValueError("verified continuation requires a completed observed A boot")
+                or not observer or slot not in ("A", "B") or state_check != "mounted" or not fixture_log):
+            raise ValueError("verified continuation requires a completed observed A/B boot")
         serial_log = Path(temp) / "stage-serial.log"
         system_drive = f"if=none,id=system,format=raw,file={disk}"
         if cut_block_write:
