@@ -55,14 +55,15 @@ def boot(command, required, forbidden, final, once=()):
     return log
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False,
+                   fixture_media=None, prior_markers=(), qemu_binary=None):
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
             or (retry_ack is not None and (not once_only or verify_counter))
             or (settings_migration and retry_ack is None)):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
-    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
+    qemu = shutil.which(qemu_binary or os.environ.get("QEMU", "qemu-system-x86_64"))
     if qemu is None:
         raise RuntimeError("QEMU executable unavailable")
     if any("," in str(p) for p in (stage, ovmf_code, ovmf_vars)):
@@ -112,6 +113,17 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                     "ide-hd,drive=system,bus=sata.0,bootindex=1"]
     else:
         command += ["-device", "virtio-blk-pci,drive=system,bootindex=1"]
+    if fixture_media is not None:
+        if not fixture_media.is_file():
+            raise ValueError("expected regular read-only trial fixture media")
+        medium = work / "fixture-media.img"
+        medium_hash = digest(fixture_media)
+        shutil.copyfile(fixture_media, medium)
+        command += [
+            "-device", "virtio-rng-pci",
+            "-drive", f"if=none,id=observer,format=raw,readonly=on,file={medium}",
+            "-device", "virtio-blk-pci,drive=observer,serial=NASFLOE_TEST_PAYLOAD",
+        ]
     a = f"nasfloe_slot=A root=PARTUUID={a_uuid}".encode()
     b = f"nasfloe_slot=B root=PARTUUID={b_uuid}".encode()
     ro_root = b"Mounted root (ext4 filesystem) readonly"
@@ -120,7 +132,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     a_counter = (b"NASFLOE_NATIVE_POLICY_COUNTER=1",) if verify_counter else ()
 
     def good_boot(label, floor=None, extra=()):
-        markers = a_counter
+        markers = a_counter + prior_markers
         if floor is not None:
             if not verify_counter or floor not in (1, 2):
                 raise ValueError("invalid fixture floor assertion")
@@ -184,7 +196,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     install_config(2)
     expected = arm()
     restartable = [argument for argument in command if argument != "-no-reboot"]
-    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state) + a_counter + (LOGIN,),
+    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, a, ro_root, same_state) + a_counter + prior_markers + (LOGIN,),
          (), LOGIN, once=(TRIAL, PANIC, PRIOR))
     verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)
@@ -277,5 +289,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                        arm, verify_consumed, good_boot, b, b_uuid, ro_root,
                        same_state, state_uuid, ready_release, confirmation, verify_counter=verify_counter)
+    if fixture_media is not None and (digest(fixture_media) != medium_hash or digest(medium) != medium_hash):
+        raise RuntimeError("rollback test changed its read-only fixture media")
     if digest(source) != baseline:
         raise RuntimeError("rollback test changed the staged input")

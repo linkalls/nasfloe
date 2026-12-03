@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 from fixture_gpt import inspect_native_ab
+from native_smb_ab_trial import exercise_trial
 
 HERE = Path(__file__).resolve().parent
 
@@ -180,11 +181,13 @@ def main():
     p.add_argument("--host-rauc", help="also exercise actual staging in a disposable A boot; requires the lab kernel")
     p.add_argument("--mid-write-cut", action="store_true",
                    help="also interrupt actual RAUC after the first few MiB and retry from A")
+    p.add_argument("--trial-after-stage", action="store_true",
+                   help="exercise test-only GRUB rollback on the verified RAUC-written B")
     p.add_argument("--openssl", default="openssl")
     p.add_argument("--qemu", default="qemu-system-x86_64")
     args = p.parse_args()
-    if args.mid_write_cut and not args.host_rauc:
-        p.error("--mid-write-cut requires --host-rauc")
+    if (args.mid_write_cut or args.trial_after_stage) and not args.host_rauc:
+        p.error("--mid-write-cut and --trial-after-stage require --host-rauc")
     native = args.native_build.resolve(strict=True)
     disk_boot = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))["boot"]
     target_files = runpy.run_path(str(HERE / "rauc-guest-bundle-lab.py"))["target_items"]
@@ -271,6 +274,20 @@ def main():
                 disk_boot(args.qemu, staged_b, inputs[2], inputs[3], 256, "sata", True,
                           state_check="mounted", slot="B", partuuid=parts[3][2],
                           fixture_media=inspect_media, fixture_log=b"NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED")
+
+                if args.trial_after_stage:
+                    state_start = parts[2][0]
+                    with disk.open("rb") as actual:
+                        actual.seek(state_start + 1024 + 0x68)  # ext4 superblock UUID
+                        state_uuid = str(uuid.UUID(bytes=actual.read(16)))
+                    exercise_trial(
+                        HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
+                        bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
+                        prior_markers=(
+                            b"NASFLOE_RAUC_NATIVE_STATUS_OK current=A inactive=B",
+                        ),
+                    )
+                    print("NASFLOE_RAUC_NATIVE_STAGED_B_TRIAL_FALLBACK_OK", flush=True)
 
             def stage_boot(disk, vars_file, medium, **kwargs):
                 disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,

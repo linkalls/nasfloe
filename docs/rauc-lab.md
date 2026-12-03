@@ -162,8 +162,17 @@ image among the sectors that differ, all within B. The cold A boot had
 matched the whole 80 MiB B extent, and a copied staged B then booted over
 SATA with the existing settings.
 
-This models loss of a QEMU process, not loss of a physical drive's volatile
-cache, and does not exercise bootloader activation or a production updater.
+Add `--trial-after-stage` to chain the existing disposable GRUB trial
+fixture to the actual RAUC-written image. It arms one B boot, deliberately
+fails B's init, and requires the same VM to restart into A and read the
+original settings. The host verifies that consuming the trial changed only
+its one flag byte. Missing, invalid, and previously consumed flags stay
+on A; subsequent cold boots also stay on A. Run it together with
+`--mid-write-cut` to cover interruption, retry, and failed trial in one test.
+
+The interruption test models loss of a QEMU process, not loss of a physical
+drive's volatile cache. A test-only GRUB config and host-armed flag are not
+RAUC-controlled activation or a production updater.
 
 The harness has no live storage or network and exposes no install command
 in standard Nasfloe. The read-only preflight is not a production exclusive
