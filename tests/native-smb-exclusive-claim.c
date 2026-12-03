@@ -1,4 +1,4 @@
-/* Test guest only: exercise Linux block-device claims, never perform a write. */
+/* Test guest only: claims and an opt-in write to a disposable virtual disk. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -6,6 +6,7 @@
 #include <linux/fs.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -45,13 +46,44 @@ static int matches(const struct identity *expected, const struct identity *held)
            expected->size == held->size;
 }
 
-int main(void)
+static int write_test_marker(const char *path, const struct identity *expected)
+{
+    static const off_t offset = 4096;
+    unsigned char marker[512], observed[sizeof(marker)];
+    struct identity held;
+    int readonly;
+    int fd = open(path, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(fd >= 0);
+    CHECK(inspect_fd(fd, &held) == 0);
+    if (!matches(expected, &held)) {
+        CHECK(close(fd) == 0);
+        return -1;
+    }
+    CHECK(ioctl(fd, BLKROGET, &readonly) == 0 && !readonly);
+    CHECK((uint64_t)offset + sizeof(marker) <= held.size);
+    CHECK(mount(path, "/b", "ext4", MS_RDONLY, "noload") == -1 && errno == EBUSY);
+
+    /* Nothing after admission reopens a device by path. A short write is
+       failure, not success: normal update/recovery policy is not tested here. */
+    memset(marker, 0xa5, sizeof(marker));
+    CHECK(pwrite(fd, marker, sizeof(marker), offset) == (ssize_t)sizeof(marker));
+    CHECK(fsync(fd) == 0);
+    CHECK(pread(fd, observed, sizeof(observed), offset) == (ssize_t)sizeof(observed));
+    CHECK(memcmp(marker, observed, sizeof(marker)) == 0 && close(fd) == 0);
+    puts("held_writable_descriptor_readback=pass");
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     const char *a = "/dev/vda1", *b = "/dev/vda2";
     struct identity expected, held;
     uint64_t parent_seq = 0;
     int parent, fd, status;
     pid_t child;
+    int write_test = argc == 2 && strcmp(argv[1], "--write-test") == 0;
+
+    CHECK(argc == 1 || write_test);
 
     CHECK(mount(a, "/a", "ext4", MS_RDONLY, "noload") == 0);
     CHECK(claim(a) == -1 && errno == EBUSY);
@@ -64,6 +96,8 @@ int main(void)
     CHECK(expected.size == 16 * 1024 * 1024);
     CHECK(mount(b, "/b", "ext4", MS_RDONLY, "noload") == 0);
     CHECK(claim(b) == -1 && errno == EBUSY);
+    if (write_test)
+        CHECK(open(b, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC) == -1 && errno == EBUSY);
     CHECK(umount("/b") == 0);
     puts("late_mount_after_observation_rejected=pass");
 
@@ -98,7 +132,14 @@ int main(void)
 
     CHECK(close(fd) == 0);
     CHECK(mount(b, "/b", "ext4", MS_RDONLY, "noload") == 0);
-    CHECK(umount("/b") == 0 && umount("/a") == 0);
+    CHECK(umount("/b") == 0);
     puts("mount_after_release=pass");
+    if (write_test) {
+        CHECK(open(a, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC) == -1 && errno == EBUSY);
+        CHECK(write_test_marker("/dev/vdb2", &expected) == -1);
+        puts("writable_identical_clone_rejected=pass");
+        CHECK(write_test_marker(b, &expected) == 0);
+    }
+    CHECK(umount("/a") == 0);
     return EXIT_SUCCESS;
 }

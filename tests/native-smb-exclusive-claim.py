@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a disposable Linux VM and verify its read-only block-device claim behavior."""
+"""Boot a disposable Linux VM and verify Linux block-device claim behavior."""
 import argparse
 import gzip
 import hashlib
@@ -11,6 +11,9 @@ import subprocess
 import tempfile
 
 MIB = 1024 * 1024
+PARTITION_SECTORS = (2048, 34816)
+MARKER_OFFSET = PARTITION_SECTORS[1] * 512 + 4096
+MARKER = b"\xa5" * 512
 HERE = Path(__file__).resolve().parent
 INIT = b"""#!/bin/busybox sh
 /bin/busybox mount -t devtmpfs devtmpfs /dev || /bin/busybox poweroff -f
@@ -54,6 +57,8 @@ def main():
     p.add_argument("--module", type=Path, action="append", default=[],
                    help="optional .ko or .ko.xz; repeat in dependency order")
     p.add_argument("--cc", default="cc")
+    p.add_argument("--write-test", action="store_true",
+                   help="allow exactly one marker write to a harness-created VM disk")
     a = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="nasfloe-claim-") as d:
         d = Path(d)
@@ -66,11 +71,12 @@ def main():
             if path.suffix == ".xz":
                 data = lzma.decompress(data)
             modules.append((f"modules/{i:04d}.ko", 0o100644, data))
+        init = INIT.replace(b"/claim &&", b"/claim --write-test &&") if a.write_test else INIT
         cpio.write_bytes(gzip.compress(newc([
             ("dev", 0o40755, b""), ("proc", 0o40755, b""), ("bin", 0o40755, b""),
             ("bin/busybox", 0o100755, a.busybox.read_bytes()),
             ("modules", 0o40755, b""), *modules,
-            ("init", 0o100755, INIT), ("claim", 0o100755, probe.read_bytes()),
+            ("init", 0o100755, init), ("claim", 0o100755, probe.read_bytes()),
         ]), mtime=0))
         with fs.open("wb") as f:
             f.truncate(16 * MIB)
@@ -78,7 +84,7 @@ def main():
         ext4 = fs.read_bytes()
         mbr = bytearray(512)
         with disk.open("xb") as f:
-            for i, start in enumerate((2048, 34816)):
+            for i, start in enumerate(PARTITION_SECTORS):
                 struct.pack_into("<B3sB3sII", mbr, 446 + 16 * i, 0,
                                  b"\0" * 3, 0x83, b"\0" * 3, start, len(ext4) // 512)
                 f.seek(start * 512)
@@ -88,21 +94,38 @@ def main():
             f.write(mbr)
         clone = d / "clone"
         shutil.copyfile(disk, clone)
-        before = hashlib.sha256(disk.read_bytes()).hexdigest()
+        original = disk.read_bytes()
+        before = hashlib.sha256(original).hexdigest()
+        mode = "off" if a.write_test else "on"
         r = subprocess.run([a.qemu, "-machine", "q35,accel=tcg", "-m", "256M", "-display", "none",
                             "-vga", "none", "-nic", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
                             "-kernel", str(a.kernel.resolve()), "-initrd", str(cpio),
                             "-append", "console=ttyS0 rdinit=/init",
-                            "-drive", f"if=virtio,format=raw,readonly=on,file={disk}",
-                            "-drive", f"if=virtio,format=raw,readonly=on,file={clone}"],
+                            "-drive", f"if=virtio,format=raw,readonly={mode},file={disk}",
+                            "-drive", f"if=virtio,format=raw,readonly={mode},file={clone}"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, timeout=90)
         print(r.stdout, end="")
         if r.returncode or "NASFLOE_CLAIM_PASS" not in r.stdout:
             raise SystemExit("exclusive claim guest test did not pass")
-        if any(hashlib.sha256(p.read_bytes()).hexdigest() != before for p in (disk, clone)):
-            raise SystemExit("fixture disk changed")
-        print(f"unchanged_virtual_disks={before} bytes_each={disk.stat().st_size}")
+        if clone.read_bytes() != original:
+            raise SystemExit("clone disk changed")
+        actual = disk.read_bytes()
+        if a.write_test:
+            end = MARKER_OFFSET + len(MARKER)
+            if original[MARKER_OFFSET:end] == MARKER:
+                raise SystemExit("initial fixture already contains marker")
+            expected = original[:MARKER_OFFSET] + MARKER + original[end:]
+            if ("writable_identical_clone_rejected=pass" not in r.stdout
+                    or "held_writable_descriptor_readback=pass" not in r.stdout
+                    or actual != expected):
+                raise SystemExit("wrong virtual disk bytes after marker write")
+            print(f"isolated_virtual_write=pass offset={MARKER_OFFSET} bytes={len(MARKER)}"
+                  f" source_sha256={before} result_sha256={hashlib.sha256(actual).hexdigest()}")
+        elif actual != original:
+            raise SystemExit("read-only fixture disk changed")
+        else:
+            print(f"unchanged_virtual_disks={before} bytes_each={disk.stat().st_size}")
 
 
 if __name__ == "__main__":

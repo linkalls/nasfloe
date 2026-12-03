@@ -590,7 +590,17 @@ byte-identical second disk, including its duplicate filesystem UUID. It
 then excludes a competing claim and mount while held and verifies that
 the inactive partition is mountable again after release. A
 non-exclusive read-only raw open still succeeds during the claim: this
-mechanism is not a global lock. No writer is tested or shipped; these
-checks are not proof of a safe update transaction. This harness directly
-boots a Linux kernel, not the packaged UEFI image, and checks the whole
-virtual disk hashes before and after the guest run.
+mechanism is not a global lock. The default test checks that both
+virtual disks are unchanged.
+
+Add `--write-test` to exercise one 512-byte marker write to the harness's
+own disposable inactive partition. The active slot stays mounted, and
+the writer refuses an identical writable clone before writing. The
+probe confirms identity again on the held descriptor, checks the write
+extent, then writes, syncs and reads back without reopening a device
+path. The host compares every
+byte of both virtual disks against the expected result. The harness
+boots a Linux kernel directly, not the packaged UEFI image. Neither mode
+uses a physical disk or enables an OS updater. This does not test payload
+authentication, power-loss recovery, or protection against unrelated
+privileged raw writers.
