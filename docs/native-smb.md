@@ -604,3 +604,24 @@ boots a Linux kernel directly, not the packaged UEFI image. Neither mode
 uses a physical disk or enables an OS updater. This does not test payload
 authentication, power-loss recovery, or protection against unrelated
 privileged raw writers.
+
+### Held descriptor from a packaged UEFI boot (test only)
+
+With the optional native A/B image already built, run:
+
+```sh
+python3 tests/native-smb-ab-held-write.py OUT /path/to/OVMF_CODE_4M.fd \
+    /path/to/OVMF_VARS_4M.fd
+```
+
+The 256 MiB test first boots the unmodified disk and checks that it stays
+byte-identical. It then injects the test observer only into slot A of a
+disposable copy. A normal UEFI boot with no external kernel identifies B
+as the inactive sibling of the actually mounted root, with state mounted
+read-only. The probe ties the device number and disk sequence to that
+observation and rejects a late mount. It then claims B, writes 512 test
+bytes, syncs and reads them back on that same descriptor. The host checks
+every disk byte including the active slot, loader and state. There is no
+signature, promotion or boot test of this intentionally modified B. The
+observer and writer are not installed by Buildroot, and the shipped
+update status still says `update_apply=unavailable`.

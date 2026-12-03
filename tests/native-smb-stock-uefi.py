@@ -16,13 +16,16 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
         shutil.copyfile(image, disk)
         shutil.copyfile(variables, var)
         before = digest(disk)
+        if fixture_change is not None and (not observer or slot != "A"
+                                           or state_check != "mounted" or no_boot):
+            raise ValueError("expected write requires the instrumented A boot")
         args = [
             qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
             "-nodefaults", "-display", "none", "-serial", "stdio",
@@ -102,6 +105,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                          f"NASFLOE_NATIVE_AB_OK slot={slot}".encode()]
         if state_check == "mounted":
             expected += [b"Nasfloe state: mounted readonly", b"NASFLOE_STATE_READONLY_OK"]
+        if state_check == "mounted-stock":
+            expected += [b"Nasfloe state: mounted readonly"]
         rejection = {"mismatch": b"state UUID or type mismatch",
                      "missing": b"no sibling state partition",
                      "duplicate": b"ambiguous boot argument",
@@ -111,7 +116,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                          b"NASFLOE_STATE_ABSENT_OK"]
         forbidden = [b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STATE_FAILED",b"NASFLOE_STOCK_FAILED", b" r/w.", b"Read-only file system",
                      b"Kernel panic", b"can't mount"]
-        if state_check != "mounted":
+        if state_check not in ("mounted", "mounted-stock"):
             forbidden.append(b"Nasfloe state: mounted readonly")
         if not observer:
             forbidden.append(b"NASFLOE_STOCK_OK")
@@ -120,8 +125,32 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             item in log for item in forbidden
         ):
             raise SystemExit("Normal readonly boot check failed")
-        if before != digest(disk) or before != digest(image):
-            raise SystemExit("Boot changed a system image")
+        if fixture_change is None:
+            if before != digest(disk):
+                raise SystemExit("Boot changed a system image")
+        else:
+            offset, marker = fixture_change
+            # Compare every byte after applying the single expected delta to
+            # the input copy; reject a no-op or any collateral modification.
+            with image.open("rb") as original, disk.open("rb") as actual:
+                cursor = 0
+                chunk_size = 1024 * 1024
+                while expected_bytes := original.read(chunk_size):
+                    start = max(cursor, offset)
+                    end = min(cursor + len(expected_bytes), offset + len(marker))
+                    if start < end:
+                        i, j = start - cursor, end - cursor
+                        expected_bytes = expected_bytes[:i] + marker[start - offset:end - offset] + expected_bytes[j:]
+                    if actual.read(len(expected_bytes)) != expected_bytes:
+                        raise SystemExit(f"Unexpected fixture write in chunk at {cursor}")
+                    cursor += len(expected_bytes)
+                if actual.read(1) or offset < 0 or offset + len(marker) > cursor:
+                    raise SystemExit("Fixture extent or disk size changed")
+            if b"NASFLOE_NATIVE_HELD_WRITE_OK" not in log or before == digest(disk):
+                raise SystemExit("Expected guest write was not observed")
+            print(f"UEFI_NATIVE_HELD_WRITE_OK offset={offset} bytes={len(marker)} sha256={digest(disk)}")
+        if before != digest(image):
+            raise SystemExit("Boot changed the source image")
         if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
             raise SystemExit("Boot changed an unrelated disk")
         print(f"UEFI_STOCK_OK {bus} {memory}MiB observer={observer} sha256={before}")

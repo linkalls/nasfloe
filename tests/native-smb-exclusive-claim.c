@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -46,7 +47,7 @@ static int matches(const struct identity *expected, const struct identity *held)
            expected->size == held->size;
 }
 
-static int write_test_marker(const char *path, const struct identity *expected)
+static int write_test_marker(const char *path, const struct identity *expected, const char *mountpoint)
 {
     static const off_t offset = 4096;
     unsigned char marker[512], observed[sizeof(marker)];
@@ -61,7 +62,7 @@ static int write_test_marker(const char *path, const struct identity *expected)
     }
     CHECK(ioctl(fd, BLKROGET, &readonly) == 0 && !readonly);
     CHECK((uint64_t)offset + sizeof(marker) <= held.size);
-    CHECK(mount(path, "/b", "ext4", MS_RDONLY, "noload") == -1 && errno == EBUSY);
+    CHECK(mount(path, mountpoint, "ext4", MS_RDONLY, "noload") == -1 && errno == EBUSY);
 
     /* Nothing after admission reopens a device by path. A short write is
        failure, not success: normal update/recovery policy is not tested here. */
@@ -74,6 +75,29 @@ static int write_test_marker(const char *path, const struct identity *expected)
     return 0;
 }
 
+/* Only the VM harness installs this probe in the booted A filesystem.
+ * It passes the inactive sibling established by the read-only status check. */
+static int write_uefi_test(const char *sibling, const char *sys_dev, const char *sys_seq)
+{
+    struct identity expected;
+    char observed_dev[32], observed_seq[32];
+    int fd = open(sibling, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(fd >= 0 && inspect_fd(fd, &expected) == 0 && close(fd) == 0);
+    CHECK(expected.size == UINT64_C(80) * 1024 * 1024);
+    CHECK(snprintf(observed_dev, sizeof(observed_dev), "%u:%u",
+                   major(expected.rdev), minor(expected.rdev)) < (int)sizeof(observed_dev));
+    CHECK(snprintf(observed_seq, sizeof(observed_seq), "%" PRIu64, expected.seq)
+          < (int)sizeof(observed_seq));
+    CHECK(strcmp(sys_dev, observed_dev) == 0 && strcmp(sys_seq, observed_seq) == 0);
+    CHECK(mount(sibling, "/run/nasfloe-claim-fixture", "ext4", MS_RDONLY, "noload") == 0);
+    CHECK(open(sibling, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC) == -1 && errno == EBUSY);
+    CHECK(umount("/run/nasfloe-claim-fixture") == 0);
+
+    /* Mount refusal in write_test_marker uses a path that actually exists. */
+    CHECK(write_test_marker(sibling, &expected, "/run/nasfloe-claim-fixture") == 0);
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     const char *a = "/dev/vda1", *b = "/dev/vda2";
@@ -82,6 +106,9 @@ int main(int argc, char **argv)
     int parent, fd, status;
     pid_t child;
     int write_test = argc == 2 && strcmp(argv[1], "--write-test") == 0;
+
+    if (argc == 5 && strcmp(argv[1], "--uefi-write-test") == 0)
+        return write_uefi_test(argv[2], argv[3], argv[4]);
 
     CHECK(argc == 1 || write_test);
 
@@ -136,9 +163,9 @@ int main(int argc, char **argv)
     puts("mount_after_release=pass");
     if (write_test) {
         CHECK(open(a, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC) == -1 && errno == EBUSY);
-        CHECK(write_test_marker("/dev/vdb2", &expected) == -1);
+        CHECK(write_test_marker("/dev/vdb2", &expected, "/b") == -1);
         puts("writable_identical_clone_rejected=pass");
-        CHECK(write_test_marker(b, &expected) == 0);
+        CHECK(write_test_marker(b, &expected, "/b") == 0);
     }
     CHECK(umount("/a") == 0);
     return EXIT_SUCCESS;
