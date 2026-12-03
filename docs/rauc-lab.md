@@ -48,6 +48,31 @@ early initramfs probe, not a Nasfloe idle memory or installer measurement.
 The probe does not mount a verity bundle, use an installed updater or
 test any update state transition.
 
+The on-target file verification fixture loads the actual Buildroot RAUC
+binary, its dependent libraries and the target `unsquashfs` into a private
+RAM-only test root. It needs a stock native initramfs built for the same
+toolchain; no virtual disks, network interfaces or private signing keys are
+attached to the guest. Build the host bundling tool and both target programs
+before invoking the fixture:
+
+```sh
+make -C "$PWD/out-rauc-lab" host-rauc squashfs rauc
+PATH="$PWD/out-rauc-lab/host/bin:$PATH" python3 -B tests/rauc-guest-bundle-lab.py \
+  --kernel /path/to/stock/bzImage --rootfs /path/to/stock/rootfs.cpio.gz \
+  --target "$PWD/out-rauc-lab/target"
+```
+
+This uses RAUC's file verification and extraction, not a kernel-backed bundle
+mount or a call to `install`. In the 256 MiB direct-boot run, a trusted bundle
+extracted to the expected SHA-256; an unrelated keyring and a changed
+payload were both refused without creating a payload file. The unstripped
+fixture added about 6.55 MiB compressed to stock initramfs. MemAvailable
+after the checks was 132,108 KiB (not an installed system's idle RAM).
+The successful isolated build used Buildroot 2025.02.20 with its existing
+GCC 13.3/glibc toolchain as a preinstalled external toolchain; OpenMP is
+available and native RPC is not. Neither default build configuration nor
+on-device update behavior was changed.
+
 Before considering a new update command:
 
 1. Verify the target can accept a test-signed verity bundle offline and
