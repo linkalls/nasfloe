@@ -71,8 +71,15 @@ for label in A B; do
 done
 sys_status=$(nasfloe-update-status)
 printf '%s\n' "$sys_status"
-printf '%s\n' "$sys_status" | grep -Fx "inactive_slot_observation=$inactive"
-printf '%s\n' "$sys_status" | grep -Fx 'inactive_slot_capacity_bytes=83886080'
+if [ -f "$mnt/expected-primary" ]; then
+    # The production observer correctly refuses to nominate a read-only extent.
+    [ "$(cat "$disk/ro")" = 1 ]
+    printf '%s\n' "$sys_status" | grep -Fx "active_slot=$slot"
+    printf '%s\n' "$sys_status" | grep -Fx 'inactive_slot_observation=unverified'
+else
+    printf '%s\n' "$sys_status" | grep -Fx "inactive_slot_observation=$inactive"
+    printf '%s\n' "$sys_status" | grep -Fx 'inactive_slot_capacity_bytes=83886080'
+fi
 printf '%s\n' "$sys_status" | grep -Fx 'update_apply=unavailable'
 
 cat > "$scratch/system.conf" <<CONFIG
@@ -136,6 +143,54 @@ END {
     }
     if (compat!=1 || boot!=1 || no_primary!=1 || count!=2 || current!=1 || nextslot!=1) exit 1
 }' "$scratch/result"
+if [ -f "$mnt/expected-primary" ]; then
+    # Only this opted-in QEMU case supplies an independent ESP digest.
+    [ "$(cat "$disk/ro")" = 1 ]
+    esp=
+    for entry in "$disk"/*/partition; do
+        [ -f "$entry" ] || continue
+        [ "$(cat "$entry")" = 1 ] || continue
+        [ -z "$esp" ] || exit 1
+        esp=${entry%/partition}
+    done
+    [ -n "$esp" ] && [ -b "/dev/${esp##*/}" ]
+    [ "$(cat "$esp/start")" = "$(cat "$mnt/ESP.start")" ]
+    [ "$(cat "$esp/size")" = "$(cat "$mnt/ESP.size")" ]
+    esp_dir=$scratch/esp
+    mkdir "$esp_dir"
+    mount -t vfat -o ro,nodev,nosuid,noexec "/dev/${esp##*/}" "$esp_dir"
+    grub_dir=$esp_dir/EFI/BOOT
+    (cd "$grub_dir" && sha256sum -c "$mnt/grubenv.sha256")
+    [ "$(wc -c < "$grub_dir/grubenv")" -eq 1024 ]
+    primary=$(cat "$mnt/expected-primary")
+    case "$primary" in A) primary_name=rootfs.0 ;; B) primary_name=rootfs.1 ;; *) exit 1 ;; esac
+    grep -Fxq 'bootloader=noop' "$scratch/system.conf"
+    # Real GRUB backend, with the target utility on PATH. Only use status;
+    # the device layer also blocks mutations to the system/ESP/state disk.
+    PATH="$mnt/fixture/bin:$PATH"
+    export PATH
+    grub_status() {
+        awk -v env="$1" '
+            $0 == "bootloader=noop" { print "bootloader=grub"; print "grubenv=" env; next }
+            { print }
+        ' "$scratch/system.conf" > "$scratch/grub.conf"
+        LD_LIBRARY_PATH="$mnt/fixture/lib" "$mnt/fixture/bin/rauc" \
+            --conf "$scratch/grub.conf" --mount "$scratch/mount" status --output-format=shell
+    }
+    # A syntactically valid config with no env must never invent a primary.
+    grub_status "$grub_dir/missing" > "$scratch/no-env" 2>&1 || :
+    cat "$scratch/no-env"
+    grep -F 'Failed getting primary slot: grub backend: grub-editenv failed with exit code:' "$scratch/no-env"
+    if grep -Eq "^RAUC_BOOT_PRIMARY='rootfs\.[01]'$" "$scratch/no-env"; then exit 1; fi
+    grub_status "$grub_dir/grubenv" > "$scratch/grub-result"
+    cat "$scratch/grub-result"
+    grep -Fx "RAUC_SYSTEM_BOOTED_BOOTNAME='$active'" "$scratch/grub-result"
+    [ "$(grep -c '^RAUC_BOOT_PRIMARY=' "$scratch/grub-result")" -eq 1 ]
+    grep -Fx "RAUC_BOOT_PRIMARY='$primary_name'" "$scratch/grub-result"
+    (cd "$grub_dir" && sha256sum -c "$mnt/grubenv.sha256")
+    umount "$esp_dir"
+    printf 'RAUC_GRUB_STATUS_OK current=%s primary=%s\n' "$slot" "$primary"
+fi
 awk '/^MemAvailable:/ { print "RAUC_NATIVE_STATUS_" $0 }' /proc/meminfo
 if [ -f "$mnt/expected-release" ]; then
     staged_slot=B

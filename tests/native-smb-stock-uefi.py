@@ -122,7 +122,7 @@ def verify_partial_stage(image, disk, offset, payload):
     return old_sectors, new_sectors
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None, fixture_retry=None, after_verified=None, cut_block_write=False):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None, after_power_cut=None, fixture_retry=None, after_verified=None, cut_block_write=False, readonly_system=False):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
@@ -145,6 +145,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                     or partuuid != parts[3][2] or fixture_change[0] != parts[1][0]
                     or len(fixture_change[1]) != parts[1][1]):
                 raise ValueError("reverse fixture must replace precisely the verified inactive A extent")
+        if readonly_system and fixture_change is not None:
+            raise ValueError("a read-only system disk cannot exercise staging")
         if after_power_cut is not None and (fixture_change is None or fixture_media is None):
             raise ValueError("power cut requires an expected write and read-only input")
         if cut_block_write and (after_power_cut is None or fixture_change is None
@@ -158,6 +160,8 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             raise ValueError("verified continuation requires a completed observed A/B boot")
         serial_log = Path(temp) / "stage-serial.log"
         system_drive = f"if=none,id=system,format=raw,file={disk}"
+        if readonly_system:
+            system_drive += ",readonly=on"
         if cut_block_write:
             system_drive += ",cache=writethrough,bps_wr=4194304,bps_wr_max=4194304"
         args = [

@@ -63,6 +63,38 @@ def toggle_loader_order(image, source, stage, parts, mcopy):
         raise RuntimeError("loader fixture changed non-EFI extents")
 
 
+def grub_status_fixture(native, stage, image, contents, parts, name, primary, **flags):
+    """Install and read back a test-owned GRUB env on the fixture ESP only."""
+    env_file = stage / "grubenv"
+    editor = native / "host/bin/grub-editenv"
+    expected = {"ORDER": "B A", "A_OK": "1", "A_TRY": "0",
+                "B_OK": "1", "B_TRY": "0", **flags}
+    subprocess.run([editor, env_file, "create"], check=True, timeout=20)
+    subprocess.run([editor, env_file, "set", *(f"{k}={v}" for k, v in expected.items())],
+                   check=True, timeout=20)
+    listed = subprocess.check_output([editor, env_file, "list"], text=True, timeout=20).splitlines()
+    if sorted(listed) != sorted(f"{k}={v}" for k, v in expected.items()):
+        raise RuntimeError("unexpected initial GRUB variables")
+    disk_id, before = inspect_native_ab(image)
+    env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
+    mcopy = [native / "host/bin/mcopy", "-i", f"{image}@@{parts[0][0]}"]
+    dest = "::EFI/BOOT/grubenv"
+    subprocess.run([*mcopy, "-o", env_file, dest], env=env, check=True, timeout=20)
+    copy = stage / "verified-grubenv"
+    subprocess.run([*mcopy, "-o", dest, copy], env=env, check=True, timeout=20)
+    found_id, after = inspect_native_ab(image)
+    if (found_id != disk_id or after[0][:3] != before[0][:3] or
+            before[1:] != after[1:] or copy.read_bytes() != env_file.read_bytes()):
+        raise RuntimeError("GRUB environment write failed isolation or readback")
+    (contents / "grubenv.sha256").write_text(f"{digest(copy).hex()}  grubenv\n", encoding="ascii")
+    (contents / "expected-primary").write_text(f"{primary}\n", encoding="ascii")
+    try:
+        return make_media(native, stage, contents, name, 32 * 1024 * 1024)
+    finally:
+        for item in ("grubenv.sha256", "expected-primary"):
+            (contents / item).unlink()
+
+
 def seed_state(stage, image, layout, debugfs):
     disk_id, parts = layout
     start, length, _, _ = parts[2]
@@ -187,6 +219,8 @@ def main():
                    help="check that actual RAUC refuses a competing exclusive B claim, then run staging")
     p.add_argument("--reverse-stage", action="store_true",
                    help="exercise signed staging to inactive A while booted in B, without activation")
+    p.add_argument("--grub-status-target", type=Path,
+                   help="observe RAUC's real GRUB primary without installing or selecting a boot")
     p.add_argument("--openssl", default="openssl")
     p.add_argument("--qemu", default="qemu-system-x86_64")
     args = p.parse_args()
@@ -194,6 +228,8 @@ def main():
         p.error("--mid-write-cut, --trial-after-stage, --exclusive-busy, and --reverse-stage require --host-rauc")
     if args.reverse_stage and args.exclusive_busy:
         p.error("--reverse-stage does not support --exclusive-busy")
+    if args.grub_status_target and args.host_rauc:
+        p.error("--grub-status-target is read-only and cannot be combined with staging")
     native = args.native_build.resolve(strict=True)
     disk_boot = runpy.run_path(str(HERE / "native-smb-stock-uefi.py"))["boot"]
     target_files = runpy.run_path(str(HERE / "rauc-guest-bundle-lab.py"))["target_items"]
@@ -252,6 +288,33 @@ def main():
         media = make_media(native, stage, contents, "media.ext4", 32 * 1024 * 1024)
         chosen_b = stage / "observed-b.img"
         toggle_loader_order(chosen_b, source, stage, parts, native / "host/bin/mcopy")
+        if args.grub_status_target:
+            for field, value in (("start", parts[0][0] // 512), ("size", parts[0][1] // 512)):
+                (contents / f"ESP.{field}").write_text(f"{value}\n", encoding="ascii")
+            editor = args.grub_status_target.resolve(strict=True)
+            if not editor.is_file():
+                p.error(f"expected regular target grub-editenv binary: {editor}")
+            # The pinned target grub-editenv uses the native image's glibc.
+            shutil.copyfile(editor, contents / "fixture/bin/grub-editenv")
+            (contents / "fixture/bin/grub-editenv").chmod(0o755)
+            aux = stage / "grub-b-attempted.img"
+            shutil.copyfile(chosen_b, aux)
+            for image, current, primary, index, flags in (
+                (source, "A", "B", 1, {}),
+                (chosen_b, "B", "A", 3, {"B_TRY": "1"}),
+                (aux, "B", "B", 3, {}),
+            ):
+                medium = grub_status_fixture(native, stage, image, contents, parts,
+                                             image.stem + "-grub-media.ext4", primary, **flags)
+                disk_boot(args.qemu, image, inputs[2], inputs[3], 256, "virtio", True,
+                          state_check="mounted", slot=current, partuuid=parts[index][2],
+                          readonly_system=True,
+                          fixture_media=medium,
+                          fixture_log=f"RAUC_GRUB_STATUS_OK current={current} primary={primary}".encode())
+            print("NASFLOE_RAUC_GRUB_READONLY_ALL_OK", flush=True)
+            if [digest(file) for file in inputs] != before:
+                raise RuntimeError("a build or firmware source fixture changed")
+            return
         for slot, opposite, image, index, bus in (
             ("A", "B", source, 1, "virtio"),
             ("B", "A", chosen_b, 3, "sata"),

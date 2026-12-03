@@ -222,3 +222,38 @@ Before considering a new update command:
 
 No physical-disk installation, production update or Secure Boot support is
 provided by this lab.
+
+### Observe the GRUB backend without selecting a slot
+
+Use the lab kernel with VFAT support, a native Buildroot output containing
+the matching host GRUB tools, and the target GRUB of the same architecture
+and C library as the native root. Explicitly provide the target executable:
+
+```sh
+python3 -B tests/rauc-native-slot-status.py \
+  --native-build /path/to/native-buildroot-output \
+  --rauc-target "$PWD/out-rauc-lab/target" \
+  --ovmf-code /path/to/OVMF_CODE_4M.fd --ovmf-vars /path/to/OVMF_VARS_4M.fd \
+  --grub-status-target /path/to/target/grub-editenv
+```
+
+This separate mode cannot be combined with staging. The VM attaches the
+entire system disk read-only and checks the sibling ESP's location, the
+environment block's hash, and both slot identities. RAUC's actual GRUB
+backend reports the primary independently of the mounted root. The cases
+cover running A with B primary, running B with B primary, and running B
+with B's try flag set and A primary. A missing environment cannot report
+either slot as primary. The fixture mounts the ESP read-only and verifies
+the full disk and the separate fixture media remain byte-identical across
+each run.
+
+The host seeds the environment files and chooses the booted slot. GRUB
+does not yet consume these variables at boot in this test, and no RAUC
+activation, trial counter write or mark-good is performed. This is not a
+production updater or a recovery guarantee.
+
+In the 256 MiB OVMF/VirtIO runs all three cases reported the expected
+primary; removing the environment yielded no primary in every case.
+MemAvailable after the checks was 212,508–212,660 KiB on these guests.
+The GPT test disk was 252,727,296 bytes and the lab kernel 6,820,864 bytes.
+These are test measurements, not minimum hardware or release image sizes.
