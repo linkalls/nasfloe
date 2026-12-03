@@ -76,5 +76,15 @@ if printf '%s\n' "$status" | grep -qx floor_record=observed; then
     ! printf '%s\n' "$hidden" | grep -q '^observed_floor_release=' || exit 1
     [ "$(nasfloe-update-status)" = "$status" ]
 fi
+if printf '%s\n' "$status" | grep -qx pending_record=observed; then
+    pending=$state/update-pending
+    mount --bind "$pending" "$pending"
+    hidden=$(nasfloe-update-status)
+    umount "$pending"
+    printf '%s\n' "$hidden" | grep -qx pending_record=unverified
+    ! printf '%s\n' "$hidden" | grep -q '^observed_pending_' || exit 1
+    [ "$(nasfloe-update-status)" = "$status" ]
+    echo NASFLOE_NATIVE_PENDING_SUBSTITUTION_REJECTED
+fi
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

@@ -234,7 +234,9 @@ def install_verify_fixtures(root, stage, fs, debugfs, confirmation):
     return files["installed-policy"]
 
 
-def seed_floor(stage, disk, expected, debugfs, record):
+def seed_state_record(stage, disk, expected, debugfs, record, name="update-floor"):
+    if name not in ("update-floor", "update-pending"):
+        raise RuntimeError("unexpected fixture record name")
     # Only private fixture disks and the positively inspected state extent.
     start, length, _, _ = expected[1][2]
     state = stage / "floor-state.ext4"
@@ -249,20 +251,20 @@ def seed_floor(stage, disk, expected, debugfs, record):
         raise RuntimeError("not an intact disposable state extent")
     state.write_bytes(data)
     outside = sha256_ranges(disk, start, length)
-    subprocess.run([debugfs, "-w", "-R", f"write {source} /update-floor", state],
+    subprocess.run([debugfs, "-w", "-R", f"write {source} /{name}", state],
                    check=True, timeout=20)
-    if subprocess.check_output([debugfs, "-R", "cat /update-floor", state],
+    if subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                timeout=20) != record:
-        raise RuntimeError("floor fixture record did not round-trip")
+        raise RuntimeError("fixture state record did not round-trip")
     data = state.read_bytes()
     if len(data) != length:
-        raise RuntimeError("floor fixture changed state image size")
+        raise RuntimeError("fixture record changed state image size")
     with disk.open("r+b") as stream:
         stream.seek(start)
         if stream.write(data) != length:
             raise RuntimeError("short fixture state write")
     if sha256_ranges(disk, start, length) != outside:
-        raise RuntimeError("floor fixture changed another disk extent")
+        raise RuntimeError("fixture record changed another disk extent")
 
 
 def blank_slot(target, expected, indexes):
@@ -300,9 +302,13 @@ def main():
                         help="exercise the installed read-only candidate verifier in A and B")
     parser.add_argument("--floor-observation", action="store_true",
                         help="test observational reading of a local floor record")
+    parser.add_argument("--pending-observation", action="store_true",
+                        help="test read-only pending record observation")
     cfg = parser.parse_args()
     if cfg.floor_observation and (cfg.signed_stage or not cfg.candidate_verify):
         parser.error("--floor-observation requires --candidate-verify without --signed-stage")
+    if cfg.pending_observation and (cfg.signed_stage or not cfg.candidate_verify):
+        parser.error("--pending-observation requires --candidate-verify without --signed-stage")
     if cfg.guest_ready and not (cfg.ready and cfg.candidate_verify):
         parser.error("--guest-ready requires --ready and --candidate-verify")
     if cfg.ready and not cfg.trial:
@@ -367,6 +373,25 @@ def main():
             cases += [(name, stage / f"{name}.img", "virtio", normal_a)
                       for name in ("floor_a", "floor_bad")]
             cases += [("floor_b", stage / "floor_b.img", "sata", cases[1][3])]
+        sha, attempt = "c3" * 32, "ab" * 16
+        pending_records = {}
+        def pending(slot, release, digest=sha):
+            return (f"nasfloe-native-pending-v1\nslot={slot}\nrelease={release}\n"
+                    f"sha256={digest}\nattempt={attempt}\n").encode()
+        if cfg.pending_observation:
+            pending_records = {
+                "pending_a": pending("B", 2),
+                "pending_b": pending("B", 1),
+                "pending_stale": pending("B", 1),
+                "pending_wrong_running": pending("A", 2),
+                "pending_bad_digest": pending("B", 2, "C" + sha[1:]),
+                "pending_trailing": pending("B", 2) + b"extra\n",
+                "pending_large": pending("B", 2) + b"x" * 224,
+            }
+            cases += [(name, stage / f"{name}.img",
+                       "sata" if name == "pending_b" else "virtio",
+                       cases[1 if name == "pending_b" else 0][3])
+                      for name in pending_records]
         for name, target, bus, options in cases:
             if name not in ("A", "staged_a"):
                 shutil.copyfile(staged if name == "staged_b" else image, target)
@@ -390,9 +415,14 @@ def main():
                     disk_id, actual = inspect_native_ab(target)
                     if disk_id != expected[0] or actual[1:] != parts[1:] or actual[0][:3] != parts[0][:3]:
                         raise RuntimeError("bad slot case changed non-ESP data")
+                elif name in pending_records:
+                    seed_state_record(stage, target, expected, debugfs,
+                                      pending_records[name], "update-pending")
+                    if name == "pending_b":
+                        blank_slot(target, inspect_native_ab(target), (1,))
                 elif name.startswith("floor_"):
                     release = b"09" if name == "floor_bad" else b"9"
-                    seed_floor(stage, target, expected, debugfs,
+                    seed_state_record(stage, target, expected, debugfs,
                                b"nasfloe-native-floor-v1\nrelease=" + release + b"\n")
                     if name == "floor_b":
                         blank_slot(target, inspect_native_ab(target), (1,))
@@ -407,7 +437,7 @@ def main():
             print(check.stdout, end="", flush=True)
             check.check_returncode()
             if name != "none":
-                slot = "unknown" if name == "bad_slot" else ("B" if name in ("B", "staged_b", "floor_b") else "A")
+                slot = "unknown" if name == "bad_slot" else ("B" if name in ("B", "staged_b", "floor_b", "pending_b") else "A")
                 state = "unverified" if name in ("bad_slot", "bad_state") else "sibling_readonly"
                 reason = {"bad_slot": "active_root_mismatch", "bad_state": "state_mount_mismatch"}.get(
                     name, "native_apply_not_implemented")
@@ -442,13 +472,28 @@ def main():
                 "floor_a": ["floor_record=observed", "observed_floor_release=9"],
                 "floor_b": ["floor_record=observed", "observed_floor_release=9"],
                 "floor_bad": ["floor_record=unverified"],
-            }.get(name, ["floor_record=absent"] if name in ("A", "B", "staged_a", "staged_b") else [])
+            }.get(name, ["floor_record=absent"] if name in ("A", "B", "staged_a", "staged_b") or name in pending_records else [])
             if floor_fields != expected_floor:
                 raise RuntimeError(f"unexpected floor observation in {name}: {floor_fields!r}")
+            pending_fields = re.findall(r"^(?:pending_record|observed_pending_[a-z0-9]+)=[a-zA-Z_0-9]+$",
+                                         check.stdout, re.M)
+            expected_pending = []
+            if name in ("pending_a", "pending_b"):
+                expected_pending = ["pending_record=observed", "observed_pending_slot=B",
+                                    f"observed_pending_release={2 if name == 'pending_a' else 1}",
+                                    f"observed_pending_sha256={sha}", f"observed_pending_attempt={attempt}"]
+                if check.stdout.count("NASFLOE_NATIVE_PENDING_SUBSTITUTION_REJECTED") != 1:
+                    raise RuntimeError("pending substitution verification missing")
+            elif name in pending_records:
+                expected_pending = ["pending_record=unverified"]
+            elif name not in ("bad_slot", "bad_state", "none"):
+                expected_pending = ["pending_record=absent"]
+            if pending_fields != expected_pending:
+                raise RuntimeError(f"incorrect pending observation in {name}: {pending_fields!r}")
             if name in ("A", "staged_a", "floor_a", "floor_bad"):
                 if check.stdout.count("NASFLOE_NATIVE_MOUNTED_SLOT_WITHHELD") != 1:
                     raise RuntimeError("mounted inactive slot was not withheld and rediscovered")
-            if name in ("A", "B", "staged_a", "staged_b", "floor_a", "floor_b", "floor_bad"):
+            if name in ("A", "B", "staged_a", "staged_b", "floor_a", "floor_b", "floor_bad") or name in pending_records:
                 markers = re.findall(r"^NASFLOE_NATIVE_CANDIDATE_VERIFY_OK$", check.stdout, re.M)
                 if len(markers) != int(cfg.candidate_verify):
                     raise RuntimeError("candidate verification missing or unexpected")

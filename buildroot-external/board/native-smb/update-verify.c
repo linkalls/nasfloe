@@ -172,7 +172,7 @@ static uint64_t installed_policy(uint8_t key[ED25519_KEY_SIZE])
 /* A local format observation, not a release policy. The caller compares
  * the actual pinned mount ID to the unique, full readonly sibling mount
  * it observed. Persistent state is not a trust anchor for this verifier. */
-static int observe_floor(const char *id_text)
+static int state_mount(const char *id_text, uint64_t *expected_id)
 {
     const char *id = id_text, *id_end = id + strlen(id);
     uint64_t expected = decimal(&id, id_end);
@@ -188,24 +188,84 @@ static int observe_floor(const char *id_text)
         fstat(state, &st) || st.st_uid || (st.st_mode & (S_IWGRP | S_IWOTH)) ||
         mount_id(state) != expected || mount_id(run) == expected)
         reject("unexpected state mount");
-    int path = openat(state, "update-floor", O_PATH | O_NOFOLLOW | O_CLOEXEC);
-    if (path < 0 && errno == ENOENT) {
+    if (close(run)) reject("cannot close state parent");
+    *expected_id = expected;
+    return state;
+}
+
+static int state_record(const char *id, const char *name, char *record, size_t limit)
+{
+    uint64_t expected, size;
+    int state = state_mount(id, &expected);
+    int path = openat(state, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    int missing = path < 0 && errno == ENOENT;
+    if (close(state)) reject("cannot close state directory");
+    if (missing) return -1;
+    if (path < 0 || mount_id(path) != expected) reject("unexpected state record mount");
+    int fd = regular_fd(path, &size, 1);
+    if (size > limit) reject("state record too large");
+    read_exact(fd, record, (size_t)size);
+    end_file(fd);
+    return (int)size;
+}
+
+static int observe_floor(const char *id_text)
+{
+    char record[64];
+    int size = state_record(id_text, "update-floor", record, sizeof(record));
+    if (size < 0) {
         puts("floor_record=absent");
         return 0;
     }
-    if (path < 0 || mount_id(path) != expected) reject("unexpected floor mount");
-    uint64_t size;
-    char record[64];
-    int fd = regular_fd(path, &size, 1);
-    if (size > sizeof(record)) reject("floor record too large");
-    read_exact(fd, record, (size_t)size);
-    end_file(fd);
     static const char header[] = "nasfloe-native-floor-v1\nrelease=";
     const char *p = record, *end = record + size;
     literal(&p, end, header);
     uint64_t release = decimal(&p, end);
     if (!release || end - p != 1 || *p != '\n') reject("invalid floor record");
     printf("floor_record=observed\nobserved_floor_release=%" PRIu64 "\n", release);
+    return 0;
+}
+
+static const char *hex_field(const char **p, const char *end, size_t n)
+{
+    const char *value = *p;
+    if ((size_t)(end - value) < n) reject("truncated pending identity");
+    int nonzero = 0;
+    for (size_t i = 0; i < n; ++i) nonzero |= key_nibble(value[i]);
+    if (!nonzero) reject("zero pending identity");
+    *p += n;
+    return value;
+}
+
+/* This binds the record's shape and claimed release/slot to the running
+ * policy. It does not verify the candidate bytes or prove a trial boot. */
+static int observe_pending(const char *id, const char *active)
+{
+    if (strcmp(active, "A") && strcmp(active, "B")) reject("invalid active slot");
+    char record[224];
+    int size = state_record(id, "update-pending", record, sizeof(record));
+    if (size < 0) {
+        puts("pending_record=absent");
+        return 0;
+    }
+    const char *p = record, *end = record + size;
+    literal(&p, end, "nasfloe-native-pending-v1\nslot=");
+    if (p == end || (*p != 'A' && *p != 'B')) reject("invalid pending slot");
+    char slot = *p++;
+    literal(&p, end, "\nrelease=");
+    uint64_t release = decimal(&p, end);
+    literal(&p, end, "\nsha256=");
+    const char *sha = hex_field(&p, end, 64);
+    literal(&p, end, "\nattempt=");
+    const char *attempt = hex_field(&p, end, 32);
+    if (!release || end - p != 1 || *p != '\n') reject("invalid pending record");
+    uint8_t key[ED25519_KEY_SIZE];
+    uint64_t running = installed_policy(key);
+    if (!running || (slot == *active ? release != running : release <= running))
+        reject("pending record does not match running policy");
+    printf("pending_record=observed\nobserved_pending_slot=%c\n"
+           "observed_pending_release=%" PRIu64 "\nobserved_pending_sha256=%.64s\n"
+           "observed_pending_attempt=%.32s\n", slot, release, sha, attempt);
     return 0;
 }
 
@@ -314,6 +374,7 @@ static int observe_swap(const char *target_text, const char *disk_text)
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--observe-pending")) return observe_pending(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--observe-swap")) return observe_swap(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "--observe-floor")) return observe_floor(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--installed-policy-status")) {

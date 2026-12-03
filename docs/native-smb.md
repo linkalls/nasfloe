@@ -544,6 +544,32 @@ Add `--floor-observation --candidate-verify` to the A/B QEMU harness to
 exercise absent, malformed, separately mounted, and valid records, including
 a read from both slots without granting the record authority.
 
+The read-only status also recognizes `update-pending` on that same state
+mount. Its format is exactly five LF-terminated lines:
+
+```text
+nasfloe-native-pending-v1
+slot=B
+release=2
+sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+attempt=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+```
+
+The mount and file checks are the same as for the floor record. The slot is
+A or B, the release is a positive canonical decimal (at most 18 digits),
+and the digest and attempt are nonzero lowercase hex of 64 and 32 digits.
+A record for the inactive slot must name a release above the current
+running-image policy; a record for the active slot must name its exact
+release. The status rechecks the observed root and state mount identities
+before reporting the fields. It distinguishes missing (`absent`) from
+rejected (`unverified`); only `observed` includes the record's claims.
+`observed` is not signature, payload, current-boot or successful-attempt
+verification. No shipping component writes the record, uses it to select or
+acknowledge a boot, or consults it for candidate acceptance. The test-only
+acknowledgement remains independent. To exercise absent, inconsistent,
+malformed, oversized, same-inode bind substitution and valid A/B views in
+OVMF, run the A/B QEMU harness with `--candidate-verify --pending-observation`.
+
 With `--candidate-verify --signed-stage --trial`, the disposable test
 provisions release 1 in A and release 2 in the signed B slot under the
 same test public key. The read-only verifier accepts the signed release 2

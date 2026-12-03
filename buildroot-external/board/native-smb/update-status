@@ -64,6 +64,16 @@ floor_observation=$(/usr/bin/nasfloe-update-verify --observe-floor "$state_mount
 [ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] ||
     floor_observation=floor_record=unverified
 printf '%s\n' "$floor_observation"
+# The on-disk pending record is advisory. A structurally valid record
+# does not mean the digest, attempt or a successful boot is authenticated.
+pending_observation=$(/usr/bin/nasfloe-update-verify --observe-pending "$state_mount" "$slot" 2>/dev/null) &&
+[ "$(mounted_identity /)" = "$root_mount" ] &&
+[ "$(mounted_identity /run/nasfloe-state)" = "$state_mount_identity" ] &&
+[ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
+[ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] ||
+    pending_observation=pending_record=unverified
+printf '%s\n' "$pending_observation"
+
 
 # Kernel block sizes/starts are expressed in 512-byte sectors, regardless
 # of the drive's logical sector size. Bound decimal inputs before arithmetic.
