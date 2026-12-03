@@ -208,11 +208,8 @@ static int observe_floor(const char *id_text)
     return 0;
 }
 
-static void check_image(const char *name, uint64_t expected, const char *hex)
+static void check_image_fd(int fd, uint64_t expected, const char *hex)
 {
-    uint64_t actual;
-    int fd = regular(name, &actual);
-    if (actual != expected) reject("payload size mismatch");
     struct sha256_ctx ctx;
     uint8_t chunk[32768], digest[SHA256_DIGEST_SIZE];
     sha256_init(&ctx);
@@ -222,13 +219,48 @@ static void check_image(const char *name, uint64_t expected, const char *hex)
         sha256_update(&ctx, n, chunk);
         expected -= n;
     }
-    end_file(fd);
+    char extra;
+    if (read_retry(fd, &extra, 1)) reject("input length changed");
     sha256_digest(&ctx, SHA256_DIGEST_SIZE, digest);
     static const char alphabet[] = "0123456789abcdef";
     for (size_t i = 0; i < sizeof(digest); ++i)
         if (hex[2*i] != alphabet[digest[i] >> 4] ||
             hex[2*i+1] != alphabet[digest[i] & 15])
             reject("payload digest mismatch");
+}
+
+/* The input remains owned by the caller and open at end of file. */
+static uint64_t verify_candidate(const char *manifest_path, const char *sig_path,
+                                 int fd, uint64_t actual,
+                                 const uint8_t key[ED25519_KEY_SIZE],
+                                 uint64_t current, uint64_t *length)
+{
+    uint8_t signature[ED25519_SIGNATURE_SIZE];
+    char manifest[512];
+    if (bounded(sig_path, signature, sizeof(signature)) != sizeof(signature))
+        reject("invalid key or signature length");
+    size_t len = bounded(manifest_path, manifest, sizeof(manifest));
+    if (!ed25519_sha512_verify(key, len, (const uint8_t *)manifest, signature))
+        reject("invalid signature");
+
+    const char *p = manifest;
+    const char *end = manifest + len;
+    literal(&p, end, "nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=");
+    uint64_t release = decimal(&p, end);
+    if (release <= current) reject("release must increase");
+    literal(&p, end, "\nsize=");
+    uint64_t size = decimal(&p, end);
+    if (!size || size > UINT64_C(8)*1024*1024*1024) reject("invalid image size");
+    literal(&p, end, "\nsha256=");
+    if (end - p != 65 || p[64] != '\n') reject("invalid digest field");
+    for (size_t i = 0; i < 64; ++i)
+        if (!memchr("0123456789abcdef", (unsigned char)p[i], 16))
+            reject("invalid digest field");
+    if (actual != size) reject("payload size mismatch");
+    check_image_fd(fd, size, p);
+    *length = size;
+    return release;
+
 }
 
 int main(int argc, char **argv)
@@ -249,7 +281,7 @@ int main(int argc, char **argv)
         return 2;
     }
     uint64_t current;
-    uint8_t key[ED25519_KEY_SIZE], signature[ED25519_SIGNATURE_SIZE];
+    uint8_t key[ED25519_KEY_SIZE];
     if (installed) {
         current = installed_policy(key);
     } else {
@@ -260,27 +292,11 @@ int main(int argc, char **argv)
             reject("invalid key or signature length");
     }
     char **candidate = argv + (installed ? 2 : 3);
-    char manifest[512];
-    if (bounded(candidate[1], signature, sizeof(signature)) != sizeof(signature))
-        reject("invalid key or signature length");
-    size_t len = bounded(candidate[0], manifest, sizeof(manifest));
-    if (!ed25519_sha512_verify(key, len, (const uint8_t *)manifest, signature))
-        reject("invalid signature");
-
-    const char *p = manifest;
-    const char *end = manifest + len;
-    literal(&p, end, "nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=");
-    uint64_t release = decimal(&p, end);
-    if (release <= current) reject("release must increase");
-    literal(&p, end, "\nsize=");
-    uint64_t size = decimal(&p, end);
-    if (!size || size > UINT64_C(8)*1024*1024*1024) reject("invalid image size");
-    literal(&p, end, "\nsha256=");
-    if (end - p != 65 || p[64] != '\n') reject("invalid digest field");
-    for (size_t i = 0; i < 64; ++i)
-        if (!memchr("0123456789abcdef", (unsigned char)p[i], 16))
-            reject("invalid digest field");
-    check_image(candidate[2], size, p);
+    uint64_t actual, size;
+    int fd = regular(candidate[2], &actual);
+    uint64_t release = verify_candidate(candidate[0], candidate[1], fd, actual,
+                                        key, current, &size);
+    if (close(fd)) reject("cannot close input");
     printf("candidate_bytes=verified\nrelease=%" PRIu64
            "\nsize=%" PRIu64 "\nupdate_apply=unavailable\n", release, size);
     return 0;

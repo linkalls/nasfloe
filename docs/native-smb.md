@@ -625,3 +625,15 @@ every disk byte including the active slot, loader and state. There is no
 signature, promotion or boot test of this intentionally modified B. The
 observer and writer are not installed by Buildroot, and the shipped
 update status still says `update_apply=unavailable`.
+
+Add `--signed` to test the full 80 MiB slot. The host creates a temporary
+test key and puts only its public part in the disposable A image. A
+separate virtual disk is attached read-only and holds the payload,
+manifest and signatures; the guest confirms that disk is read-only
+before mounting it. The test writer uses the verifier's existing
+manifest and hash checks, retains the same open source file, then
+claims the inactive partition and writes, syncs and reads it back.
+The harness compares every guest disk byte to the expected result and
+verifies the source medium is unchanged. A separate boot with the wrong
+signature must not modify either disk. This is test-only staging, not
+boot selection, power-loss recovery or a production apply path.

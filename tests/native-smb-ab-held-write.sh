@@ -21,8 +21,38 @@ done
 sibling="/dev/${found##*/}"
 [ -b "$sibling" ]
 mkdir /run/nasfloe-claim-fixture
-/opt/nasfloe-held-write --uefi-write-test "$sibling" \
-    "$(cat "$found/dev")" "$(cat "${root_sys%/*}/diskseq")"
+dev=$(cat "$found/dev")
+seq=$(cat "${root_sys%/*}/diskseq")
+if [ -x /opt/nasfloe-signed-writer ]; then
+    media=
+    for serial in /sys/class/block/*/serial; do
+        [ -f "$serial" ] && [ "$(cat "$serial")" = NASFLOE_TEST_PAYLOAD ] || continue
+        [ -z "$media" ]
+        media=${serial%/*}
+    done
+    [ -n "$media" ]
+    [ "$(cat "$media/ro")" = 1 ]
+    [ "$(readlink -f "$media")" != "${root_sys%/*}" ]
+    mkdir /run/nasfloe-candidate
+    mount -t ext4 -o ro,noload,nodev,nosuid,noexec "/dev/${media##*/}" /run/nasfloe-candidate
+    sig=/run/nasfloe-candidate/signature
+    if [ -f /etc/nasfloe-test-reject-only ]; then
+        rc=0
+        /opt/nasfloe-signed-writer "$sibling" "$dev" "$seq" \
+            /run/nasfloe-candidate/manifest /run/nasfloe-candidate/bad-signature \
+            /run/nasfloe-candidate/payload > /run/nasfloe-test-rejection 2>&1 || rc=$?
+        [ "$rc" -eq 1 ]
+        grep -qx 'rejected: invalid signature' /run/nasfloe-test-rejection
+        echo NASFLOE_NATIVE_SIGNED_GUEST_REFUSED
+    else
+        /opt/nasfloe-signed-writer "$sibling" "$dev" "$seq" \
+            /run/nasfloe-candidate/manifest "$sig" /run/nasfloe-candidate/payload
+    fi
+    umount /run/nasfloe-candidate
+    rmdir /run/nasfloe-candidate
+else
+    /opt/nasfloe-held-write --uefi-write-test "$sibling" "$dev" "$seq"
+fi
 rmdir /run/nasfloe-claim-fixture
 [ "$(nasfloe-update-status)" = "$status" ]
 echo NASFLOE_NATIVE_HELD_WRITE_OK

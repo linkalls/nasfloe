@@ -16,16 +16,16 @@ def digest(path):
         return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
-def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None):
+def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, state_decoy=None, slot=None, partuuid=None, no_boot=False, *, fixture_change=None, fixture_media=None, fixture_log=None):
     with tempfile.TemporaryDirectory(prefix="nasfloe-stock-") as temp:
         disk = Path(temp) / "image.img"
         var = Path(temp) / "vars.fd"
         shutil.copyfile(image, disk)
         shutil.copyfile(variables, var)
         before = digest(disk)
-        if fixture_change is not None and (not observer or slot != "A"
-                                           or state_check != "mounted" or no_boot):
-            raise ValueError("expected write requires the instrumented A boot")
+        if fixture_change is not None or fixture_media is not None:
+            if not observer or slot != "A" or state_check != "mounted" or no_boot or not fixture_log:
+                raise ValueError("guest transaction requires an instrumented A boot and expected serial result")
         args = [
             qemu, "-machine", "q35,accel=tcg", "-m", str(memory),
             "-nodefaults", "-display", "none", "-serial", "stdio",
@@ -46,6 +46,12 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
             decoy_before = digest(decoy)
             args += ["-drive", f"if=none,id=decoy,format=raw,file={decoy}",
                      "-device", "virtio-blk-pci,drive=decoy,bootindex=2"]
+        if fixture_media is not None:
+            media = Path(temp) / "payload.img"
+            shutil.copyfile(fixture_media, media)
+            media_hash = digest(media)
+            args += ["-drive", f"if=none,id=payload,format=raw,readonly=on,file={media}",
+                     "-device", "virtio-blk-pci,drive=payload,serial=NASFLOE_TEST_PAYLOAD"]
         log = bytearray()
         state = 0
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -130,7 +136,7 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                 raise SystemExit("Boot changed a system image")
         else:
             offset, marker = fixture_change
-            # Compare every byte after applying the single expected delta to
+            # Compare every byte after applying the expected write range to
             # the input copy; reject a no-op or any collateral modification.
             with image.open("rb") as original, disk.open("rb") as actual:
                 cursor = 0
@@ -146,9 +152,13 @@ def boot(qemu, image, code, variables, memory, bus, observer, state_check=None, 
                     cursor += len(expected_bytes)
                 if actual.read(1) or offset < 0 or offset + len(marker) > cursor:
                     raise SystemExit("Fixture extent or disk size changed")
-            if b"NASFLOE_NATIVE_HELD_WRITE_OK" not in log or before == digest(disk):
+            if before == digest(disk):
                 raise SystemExit("Expected guest write was not observed")
             print(f"UEFI_NATIVE_HELD_WRITE_OK offset={offset} bytes={len(marker)} sha256={digest(disk)}")
+        if fixture_log is not None and fixture_log not in log:
+            raise SystemExit("Missing expected test result from the guest")
+        if fixture_media is not None and (digest(media) != media_hash or digest(fixture_media) != media_hash):
+            raise SystemExit("Boot changed the read-only candidate medium")
         if before != digest(image):
             raise SystemExit("Boot changed the source image")
         if state_decoy is not None and (digest(decoy) != decoy_before or digest(state_decoy) != decoy_before):
