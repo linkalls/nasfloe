@@ -7,7 +7,10 @@ exec >/dev/console 2>&1
 fail() { echo "NASFLOE_NATIVE_GUEST_ACK_REJECTED $1"; exit 1; }
 
 [ "$(cat /etc/nasfloe-image-slot)" = B ] || fail slot
-[ "$(cat /etc/nasfloe-native-test-release)" = native-update-test-release-2 ] || fail release
+case "$(cat /etc/nasfloe-native-test-release)" in
+    native-update-test-release-2|nasfloe-native-signed-guest-2) ;;
+    *) fail release ;;
+esac
 # The harness supplies the release number from the verified test manifest.
 # A release-marker string alone cannot confirm a mismatched running policy.
 expected_release=$(awk '{

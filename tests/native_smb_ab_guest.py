@@ -103,7 +103,8 @@ def watchdog_reboot(command, work, sequence):
 
 def exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
                    arm, verify_consumed, good_boot, b, b_uuid, ro_root, same_state,
-                   state_uuid, release, confirmation, *, verify_counter=False):
+                   state_uuid, release, confirmation, *, verify_counter=False,
+                   preserve_retry_settings=False):
     start, length = parts[2][:2]
     state = work / "guest-state.ext4"
     debugfs = build / "host/sbin/debugfs"
@@ -173,6 +174,11 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         return subprocess.check_output([debugfs, "-R", f"cat /{name}", state],
                                        timeout=20)
 
+    def check_retry_settings():
+        if preserve_retry_settings and read_file("fixture-settings") != b"volume_label=keep-me\n":
+            raise RuntimeError("acknowledgement lost the original retry settings")
+
+    check_retry_settings()
     # A stale acknowledgement for the same version from an earlier
     # attempt must not promote B after a new one-shot trial fails.
     stale = work / "previous-attempt"
@@ -188,7 +194,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     expected = arm()
     boot(command, (TRIAL, b, ro_root, PANIC), (ACK, PROMOTED, PRIOR, LOGIN), PANIC)
     verify_consumed(expected)
-    good_boot("guest-stale-same-release", floor=1)
+    good_boot("guest-stale-same-release", floor=1 if verify_counter else None)
     print("NASFLOE_NATIVE_GUEST_ACK_STALE_ATTEMPT_OK rollback=A state_unchanged=true",
           flush=True)
     before = pristine
@@ -203,7 +209,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
                    REJECTED + b" running-release", LOGIN),
          (ACK, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED), LOGIN)
     verify_consumed(expected)
-    good_boot("guest-denied-release", floor=1)
+    good_boot("guest-denied-release", floor=1 if verify_counter else None)
     print("NASFLOE_NATIVE_GUEST_ACK_RELEASE_MISMATCH_OK rollback=A state_unchanged=true",
           flush=True)
 
@@ -228,6 +234,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B, TEMP_SYNCED),
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN), TEMP_SYNCED, once=(TRIAL, TEMP_SYNCED))
     snapshot_state(expected)
+    check_retry_settings()
     cut_disk = digest(disk)
     good_boot("guest-cut-before-rename", floor=1 if verify_counter else None)
     if digest(disk) != cut_disk:
@@ -242,6 +249,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     if recovery.returncode not in (0, 1):
         raise RuntimeError(f"interrupted state copy cannot be recovered: {recovery.stdout!r} {recovery.stderr!r}")
     tool(e2fsck, "-fn", state)
+    check_retry_settings()
     if read_file("settings.conf") != SETTINGS or read_file("boot-good.env"):
         raise RuntimeError("recovery of state copy lost settings or published a record")
     if digest(disk) != cut_disk:
@@ -258,6 +266,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
           b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
          LOGIN, once=(TRIAL, ACK))
     snapshot_state(expected)
+    check_retry_settings()
     tool(e2fsck, "-fn", state)
     for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(confirmation))):
         if read_file(file) != data:
@@ -285,6 +294,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN, TEMP_SYNCED), PUBLISHED_SYNCED,
          once=(TRIAL, PUBLISHED_SYNCED))
     snapshot_state(expected)
+    check_retry_settings()
     cut_disk = digest(disk)
     if read_file("settings.conf") != SETTINGS or read_file("boot-good.env") != env_block(confirmation):
         raise RuntimeError("interrupted committed state lost settings or acknowledgement")

@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -30,7 +31,7 @@ def install_observer(debugfs, target, source, destination):
         raise RuntimeError(f"candidate observer readback failed: {destination}")
 
 
-def make_signed_media(stage, candidate, build, debugfs, *, trial=False):
+def make_signed_media(stage, candidate, build, debugfs, *, trial=False, ack=None):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -55,6 +56,21 @@ def make_signed_media(stage, candidate, build, debugfs, *, trial=False):
             install_observer(debugfs, target, source, destination)
         install_observer(debugfs, target, HERE / "native-smb-ab-trial-watchdog.sh",
                          "/etc/init.d/S99zzretrywatchdog")
+    if ack is not None:
+        from native_smb_ab_guest import install_guest
+
+        confirmation, state_uuid = ack
+        # The same ephemeral signer is trusted by A. B must identify
+        # itself as signed release 2, before its bytes are signed.
+        policy_b = stage / "policy-b"
+        policy_b.write_bytes(policy.read_bytes().replace(b"release=1\n", b"release=2\n"))
+        path = "/etc/nasfloe-update-policy"
+        subprocess.run([debugfs, "-w", "-R", f"write {policy_b} {path}", target],
+                       check=True, timeout=20)
+        if subprocess.check_output([debugfs, "-R", f"cat {path}", target],
+                                   timeout=20) != policy_b.read_bytes():
+            raise RuntimeError("retry trial B policy did not round-trip")
+        install_guest(HERE.parent, stage, target, debugfs, confirmation, state_uuid)
     # The new file changes allocated metadata in the first half. Also
     # distinguish the tail without changing any ext4 allocation metadata.
     info = subprocess.check_output([debugfs, "-R", "stats", payload / "payload"],
@@ -108,7 +124,11 @@ def main():
                         help="after power-cut recovery, re-verify and rewrite B from byte zero")
     parser.add_argument("--trial-after-retry", action="store_true",
                         help="boot the retried B once using a disposable test loader")
+    parser.add_argument("--ack-after-retry", action="store_true",
+                        help="verify a disposable durable acknowledgement after retry")
     cfg = parser.parse_args()
+    if cfg.ack_after_retry and not cfg.trial_after_retry:
+        parser.error("--ack-after-retry requires --trial-after-retry")
     if cfg.trial_after_retry and not cfg.retry:
         parser.error("--trial-after-retry requires --retry")
     if cfg.power_cut and not cfg.signed:
@@ -164,6 +184,24 @@ def main():
             if "Mode:  0755" not in stats:
                 raise RuntimeError(f"could not inject test observer: {target}")
         media = None
+        ack = None
+        if cfg.ack_after_retry:
+            # Resolve the ext4 UUID from this exact private GPT state
+            # extent, rather than the PARTUUID or an external disk.
+            state_start, state_size, *_ = parts[2]
+            probe_state = stage / "probe-state.ext4"
+            with trial.open("rb") as stream:
+                stream.seek(state_start)
+                state_data = stream.read(state_size)
+            if len(state_data) != state_size:
+                raise RuntimeError("short state extent")
+            probe_state.write_bytes(state_data)
+            del state_data
+            state_info = subprocess.check_output([debugfs, "-R", "stats", probe_state],
+                                                 text=True, timeout=20)
+            uuid = str(UUID(next(line.split(":", 1)[1].strip() for line in state_info.splitlines()
+                                 if line.startswith("Filesystem UUID:"))))
+            ack = (RETRY_RELEASE + "--" + secrets.token_hex(16), uuid)
         change = (b_start + MARKER_OFFSET, MARKER)
         guest_notice = b"NASFLOE_NATIVE_HELD_WRITE_OK"
         if cfg.signed:
@@ -174,7 +212,7 @@ def main():
                 raise RuntimeError("truncated candidate slot")
             old_candidate = candidate
             media, policy, candidate = make_signed_media(stage, candidate, build, debugfs,
-                                                             trial=cfg.trial_after_retry)
+                                                             trial=cfg.trial_after_retry, ack=ack)
             span = b_size // 2
             if old_candidate[:span] == candidate[:span] or old_candidate[span:] == candidate[span:]:
                 raise RuntimeError("candidate must differ in both halves")
@@ -240,8 +278,11 @@ def main():
             _, written = inspect_native_ab(disk)
             if written[3][3] != hashlib.sha256(candidate).digest():
                 raise RuntimeError("trial input is not the exact signed guest-written B")
+            if ack is not None and ack[1] != state_fs_uuid:
+                raise RuntimeError("state UUID changed after signing")
             exercise_trial(HERE.parent, stage, disk, build, settings[0], vars_file,
-                           state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus, memory=cfg.ram)
+                           state_fs_uuid, RETRY_RELEASE, once_only=True, bus=cfg.bus, memory=cfg.ram,
+                           retry_ack=ack[0] if ack is not None else None)
 
         def retry_valid(disk, vars_file):
             # Require a fresh signed staging run, not merely the

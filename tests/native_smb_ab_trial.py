@@ -55,9 +55,10 @@ def boot(command, required, forbidden, final, once=()):
     return log
 
 
-def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256):
+def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None):
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
-            or (once_only and (ready_release is None or guest_ready))):
+            or (once_only and (ready_release is None or guest_ready))
+            or (retry_ack is not None and (not once_only or verify_counter))):
         raise ValueError("invalid disposable trial profile")
     # The harness constructs and owns every writable input.
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
@@ -242,6 +243,14 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             good_boot("after-retry-watchdog")
             print(f"NASFLOE_NATIVE_RETRIED_B_WATCHDOG_OK bus={bus} ram_mib={memory} "
                   "rollback=A esp_flag_bytes_changed=1", flush=True)
+            if retry_ack is not None:
+                from native_smb_ab_guest import exercise_guest
+
+                exercise_guest(disk, work, parts, build, tool, boot, command, install_config,
+                               arm, verify_consumed, good_boot, b, b_uuid, ro_root,
+                               same_state, state_uuid, ready_release, retry_ack,
+                               preserve_retry_settings=True)
+                print(f"NASFLOE_NATIVE_RETRIED_B_ACK_OK bus={bus} ram_mib={memory}", flush=True)
             if digest(source) != baseline:
                 raise RuntimeError("one-shot trial changed its staged input")
             print(f"NASFLOE_NATIVE_RETRIED_B_ONCE_OK bus={bus} "

@@ -679,6 +679,20 @@ one-shot flag byte may differ, and a further cold boot must stay on A.
 This tests the full chain at 256 MiB, not a shipped hardware watchdog
 or durable promotion mechanism.
 
+Add `--ack-after-retry` to exercise the durable acknowledgement on
+that exact guest-written B. The disposable payload includes the
+current attempt token and running-image policy before it is signed.
+The same-version acknowledgement of a previous attempt, missing
+settings, and a mismatched running release must not select B. A
+watchdog reset or a cut before acknowledgement rename returns to A;
+a durable fresh record or a cut after its sync selects B on two cold
+boots. The test compares the original retry settings and hashes the
+disk outside the acknowledgement state extent and consumed ESP flag.
+Run this with the existing signed, power-cut, retry and trial flags on
+each bus at 256 MiB. The mutable state and boot policy here belong only
+to the test disk; a production promotion path or release floor is not
+established by this test.
+
 This chain is also exercised with `--ram 160` on SATA and VirtIO.
 The same packaged image and OVMF configuration reached stock login
 at 160, 192 and 256 MiB, but EFI failed to decompress the kernel
