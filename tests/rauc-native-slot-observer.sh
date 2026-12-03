@@ -196,7 +196,10 @@ if [ -f "$mnt/expected-release" ]; then
     staged_slot=B
     if [ -f "$mnt/reverse-stage" ]; then staged_slot=A; fi
     [ "$slot" = "$staged_slot" ]
-    cmp /etc/nasfloe-rauc-staged "$mnt/expected-release"
+    if ! cmp /etc/nasfloe-rauc-staged "$mnt/expected-release"; then
+        echo NASFLOE_RAUC_NATIVE_RELEASE_MISMATCH
+        exit 1
+    fi
     echo NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED
 fi
 if [ -f "$mnt/staged.sha256" ]; then

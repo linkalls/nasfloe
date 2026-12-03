@@ -217,6 +217,8 @@ def main():
                    help="exercise test-only GRUB rollback after booting the verified RAUC-written slot")
     p.add_argument("--rauc-grub-trial", action="store_true",
                    help="use host RAUC to arm the disposable GRUB rollback trial")
+    p.add_argument("--rauc-grub-confirm", action="store_true",
+                   help="confirm a healthy disposable GRUB trial with host RAUC")
     p.add_argument("--exclusive-busy", action="store_true",
                    help="check that actual RAUC refuses a competing exclusive B claim, then run staging")
     p.add_argument("--reverse-stage", action="store_true",
@@ -230,6 +232,8 @@ def main():
         p.error("--mid-write-cut, --trial-after-stage, --exclusive-busy, and --reverse-stage require --host-rauc")
     if args.rauc_grub_trial and not args.trial_after_stage:
         p.error("--rauc-grub-trial requires --trial-after-stage")
+    if args.rauc_grub_confirm and not args.rauc_grub_trial:
+        p.error("--rauc-grub-confirm requires --rauc-grub-trial")
     if args.reverse_stage and args.exclusive_busy:
         p.error("--reverse-stage does not support --exclusive-busy")
     if args.grub_status_target and args.host_rauc:
@@ -290,6 +294,18 @@ def main():
             path.write_bytes(data)
             path.chmod(mode & 0o777)
         media = make_media(native, stage, contents, "media.ext4", 32 * 1024 * 1024)
+        def health_inputs(inspect_media):
+            if not args.rauc_grub_confirm:
+                return None
+            marker = contents / "expected-release"
+            original = marker.read_bytes()
+            marker.write_bytes(b"different-release\n")
+            try:
+                mismatch = make_media(native, stage, contents, "wrong-release.ext4", 32 * 1024 * 1024)
+            finally:
+                marker.write_bytes(original)
+            return inspect_media, mismatch
+
         chosen_b = stage / "observed-b.img"
         toggle_loader_order(chosen_b, source, stage, parts, native / "host/bin/mcopy")
         if args.grub_status_target:
@@ -344,6 +360,8 @@ def main():
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
             inspect_media = make_media(native, stage, contents, "reverse-inspect.ext4", 32 * 1024 * 1024)
 
+            health = health_inputs(inspect_media)
+
             def boot_after_reverse(disk, vars_file):
                 disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
                           state_check="mounted", slot="B", partuuid=parts[3][2],
@@ -365,6 +383,7 @@ def main():
                         HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
                         bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
                         host_rauc=args.host_rauc if args.rauc_grub_trial else None,
+                        rauc_health=health,
                         prior_slot="B", prior_markers=(
                             b"NASFLOE_RAUC_NATIVE_STATUS_OK current=B inactive=A",
                         ),
@@ -420,6 +439,8 @@ def main():
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
             inspect_media = make_media(native, stage, contents, "inspect-media.ext4", 32 * 1024 * 1024)
 
+            health = health_inputs(inspect_media)
+
             def boot_after_stage(disk, vars_file):
                 disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
                           state_check="mounted", slot="A", partuuid=parts[1][2],
@@ -441,6 +462,7 @@ def main():
                         HERE.parent, stage, disk, native, inputs[2], vars_file, state_uuid,
                         bus="virtio", memory=256, fixture_media=media, qemu_binary=args.qemu,
                         host_rauc=args.host_rauc if args.rauc_grub_trial else None,
+                        rauc_health=health,
                         prior_markers=(
                             b"NASFLOE_RAUC_NATIVE_STATUS_OK current=A inactive=B",
                         ),

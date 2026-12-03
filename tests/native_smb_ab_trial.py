@@ -57,12 +57,13 @@ def boot(command, required, forbidden, final, once=()):
 
 
 def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid, ready_release=None, *, guest_ready=False, verify_counter=False, confirmation=None, once_only=False, bus="sata", memory=256, retry_ack=None, settings_migration=False,
-                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A", host_rauc=None):
+                   fixture_media=None, prior_markers=(), qemu_binary=None, prior_slot="A", host_rauc=None, rauc_health=None):
     rauc_flags = host_rauc is not None
     if (bus not in ("sata", "virtio") or memory not in (128, 144, 160, 192, 256)
             or (once_only and (ready_release is None or guest_ready))
             or (retry_ack is not None and (not once_only or verify_counter))
             or (settings_migration and retry_ack is None)
+            or (rauc_health is not None and (not rauc_flags or fixture_media is None))
             or (rauc_flags and (ready_release is not None or guest_ready or verify_counter
                                or confirmation is not None or once_only or retry_ack is not None
                                or settings_migration))
@@ -105,11 +106,25 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     def tool(*args):
         subprocess.run(args, check=True, timeout=20, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
 
+    release = "nasfloe-real-rauc-test-release"
+    promoted = b"NASFLOE_NATIVE_RAUC_CONFIRMED_BOOT"
+    root_arg = f"PARTUUID={geometry[trial_slot][1]}"
+    trial_part = geometry[trial_slot][0]
+    confirm_token = f"{trial_slot}:{geometry[trial_slot][1]}:{release}"
+    rauc_promotion = f"""
+                            if [ "${{{trial_slot}_OK}}" = "1" -a "${{{trial_slot}_TRY}}" = "0" -a "${{nasfloe_confirmed}}" = "{confirm_token}" ]; then
+                                echo {promoted.decode()}
+                                if linux ($bootdisk,gpt{trial_part})/boot/bzImage console=ttyS0,115200n8 nasfloe_boot=native-disk nasfloe_slot={trial_slot} root={root_arg} rootfstype=ext4 rootflags=noload ro rootwait nasfloe_state={state_uuid}; then
+                                    boot
+                                fi
+                            fi
+""" if rauc_health is not None else ""
+
     def install_config(panic_seconds, *, init="init=/bin/false", trial_state=state_uuid,
                        promotion=""):
         config.write_text(template.replace("@PANIC@", str(panic_seconds))
                           .replace("@TRIAL_INIT@", init).replace("@TRIAL_STATE@", trial_state)
-                          .replace("@PROMOTION@", promotion))
+                          .replace("@PROMOTION@", promotion).replace("@RAUC_PROMOTION@", rauc_promotion))
         tool(host / "grub-script-check", config)
         tool(host / "mcopy", "-o", "-i", esp, config, f"::EFI/BOOT/{config.name}")
 
@@ -156,7 +171,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             if not verify_counter or floor not in (1, 2):
                 raise ValueError("invalid fixture floor assertion")
             markers = (f"NASFLOE_NATIVE_TEST_FLOOR={floor} effective={floor}".encode(),) + markers
-        forbidden = (TRIAL, trial, PANIC, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
+        forbidden = (TRIAL, trial, PANIC, promoted, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
         if once_only:
             markers += (b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA",)
             forbidden += (b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STOCK_FAILED",
@@ -183,11 +198,17 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         tool(host / "grub-editenv", env, "set", *entries)
         tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
 
-    def expect_flags(order, target_ok, target_try):
+    arm_generation = 0
+
+    def expect_flags(order, target_ok, target_try, confirmed=None):
         lines = subprocess.check_output([host / "grub-editenv", env, "list"],
                                         text=True, timeout=20).splitlines()
         expected = [f"ORDER={order}", f"{prior_slot}_OK=1", f"{prior_slot}_TRY=0",
                     f"{trial_slot}_OK={target_ok}", f"{trial_slot}_TRY={target_try}"]
+        if arm_generation:
+            expected.append(f"nasfloe_fixture_arm={arm_generation}")
+        if confirmed is not None:
+            expected.append(f"nasfloe_confirmed={confirmed}")
         if sorted(lines) != sorted(expected):
             raise RuntimeError(f"unexpected GRUB flags: {lines!r}")
 
@@ -206,20 +227,13 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
             expected.update(view[offset + len(new):])
         return expected.hexdigest()
 
-    def activate_rauc():
-        # The staged bytes and prior boot were checked by the caller. RAUC sees
-        # only fresh regular files here, never the VM image or host devices.
-        before_order = f"{prior_slot} {trial_slot}"
-        seed_env(f"ORDER={before_order}", f"{trial_slot}_OK=0", f"{trial_slot}_TRY=1")
-        expect_flags(before_order, 0, 1)
-        good_boot("before-rauc-activation")
-        old = env.read_bytes()
+    def run_host_rauc(slot, action, target):
         config_file = work / "system.conf"
         slots = {name: work / f"rootfs-{name}.raw" for name in ("A", "B")}
         for path in slots.values():
             path.touch(exist_ok=True)
         config_file.write_text(
-            "[system]\ncompatible=nasfloe-host-grub-activation-test\nbootloader=grub\n"
+            "[system]\ncompatible=nasfloe-host-grub-trial-test\nbootloader=grub\n"
             f"grubenv={env}\nstatusfile={work / 'slot-status.ini'}\n"
             + "".join(f"\n[slot.rootfs.{i}]\ndevice={path}\n"
                       f"type=raw\nbootname={name}\n"
@@ -229,13 +243,14 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         before = digest(disk)
         command_env = {**os.environ, "PATH": f"{host}:{os.environ.get('PATH', '')}"}
         subprocess.run([host_rauc, "--conf", config_file, "status",
-                        f"--override-boot-slot={prior_slot}", "mark-active", "other"],
+                        f"--override-boot-slot={slot}", action, target],
                        check=True, timeout=20, env=command_env)
-        expect_flags(f"{trial_slot} {prior_slot}", 1, 0)
-        armed = env.read_bytes()
-        if (len(armed) != 1024 or digest(disk) != before or any(p.stat().st_size for p in slots.values())):
-            raise RuntimeError("RAUC activation changed something outside its fixture metadata")
+        if digest(disk) != before or any(p.stat().st_size for p in slots.values()):
+            raise RuntimeError("host RAUC touched something outside its fixture metadata")
 
+    def write_env_exactly(old, new, label):
+        if len(old) != 1024 or len(new) != 1024:
+            raise RuntimeError("unexpected GRUB environment block size")
         # In place on the harness-owned, unmounted regular-file clone only.
         # Keep FAT metadata, both root filesystems, GPT and shared state intact.
         fd = os.open(disk, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -245,14 +260,32 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                 raise RuntimeError("expected a private regular-file disk clone")
             with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as mm:
                 offset = unique_env_offset(mm, old)
-                expected = expected_env_change(mm, offset, armed)
+                expected = expected_env_change(mm, offset, new)
             stream.seek(offset)
-            if stream.write(armed) != len(armed):
+            if stream.write(new) != len(new):
                 raise RuntimeError("short fixture environment write")
             os.fsync(fd)
-        tool(host / "mcopy", "-o", "-i", esp, ENV_PATH, work / "activated-env")
-        if digest(disk) != expected or (work / "activated-env").read_bytes() != armed:
-            raise RuntimeError("activated disk does not match exact RAUC output")
+        tool(host / "mcopy", "-o", "-i", esp, ENV_PATH, work / f"readback-{label}")
+        if digest(disk) != expected or (work / f"readback-{label}").read_bytes() != new:
+            raise RuntimeError("disk does not match the exact expected environment")
+
+    def activate_rauc():
+        nonlocal arm_generation
+        arm_generation += 1
+        # The staged bytes and prior boot were checked by the caller. RAUC sees
+        # only private regular files here, never the VM image or host devices.
+        before_order = f"{prior_slot} {trial_slot}"
+        # FAT may leave an old matching environment in a freed extent after
+        # mcopy replaces the file. Distinguish each fixture attempt so the
+        # full-image check never mistakes that stale block for the live one.
+        seed_env(f"ORDER={before_order}", f"{trial_slot}_OK=0", f"{trial_slot}_TRY=1",
+                 f"nasfloe_fixture_arm={arm_generation}")
+        expect_flags(before_order, 0, 1)
+        good_boot("before-rauc-activation")
+        old = env.read_bytes()
+        run_host_rauc(prior_slot, "mark-active", "other")
+        expect_flags(f"{trial_slot} {prior_slot}", 1, 0)
+        write_env_exactly(old, env.read_bytes(), "activated")
         print(f"NASFLOE_RAUC_MARK_ACTIVE_OK prior={prior_slot} trial={trial_slot}", flush=True)
 
     if rauc_flags:
@@ -338,6 +371,73 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
                 outside.update(view[:esp_start])
                 outside.update(view[esp_start + esp_length:])
             return len(mm), outside.hexdigest()
+
+    if rauc_health is not None:
+        import re
+
+        valid_media, bad_release_media = rauc_health
+        if any(not p.is_file() or "," in str(p) for p in rauc_health):
+            raise ValueError("expected regular read-only health fixture media")
+        health_before = tuple(map(digest, rauc_health))
+
+        def with_health(selected):
+            old_arg = f"if=none,id=observer,format=raw,readonly=on,file={medium}"
+            if command.count(old_arg) != 1:
+                raise RuntimeError("expected one read-only observer input")
+            return [arg.replace(str(medium), str(selected)) if arg == old_arg else arg
+                    for arg in command]
+
+        checked = b"NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED"
+        active = f"NASFLOE_RAUC_NATIVE_STATUS_OK current={trial_slot} inactive={prior_slot}".encode()
+        state_ro = b"NASFLOE_STATE_READONLY_OK"
+        stock_ok = b"NASFLOE_STOCK_OK"
+        unhealthy = b"NASFLOE_RAUC_NATIVE_STATUS_FAILED"
+        mismatch = b"NASFLOE_RAUC_NATIVE_RELEASE_MISMATCH"
+        prefix = (trial, ro_root, state_ro, stock_ok, same_state)
+
+        install_config(0, init="")
+        expected = arm()
+        boot(with_health(bad_release_media), (TRIAL,) + prefix + (mismatch, unhealthy, LOGIN),
+             (PRIOR, promoted, checked, active, PANIC), LOGIN, once=(TRIAL, mismatch, unhealthy))
+        verify_consumed(expected)
+        good_boot("after-unhealthy-release")
+        print(f"NASFLOE_RAUC_HEALTH_REJECTED release_mismatch slot={trial_slot}", flush=True)
+
+        expected = arm()
+        log = boot(with_health(valid_media), (TRIAL,) + prefix + (checked, active, LOGIN),
+                   (PRIOR, promoted, mismatch, unhealthy, PANIC, b"NASFLOE_STOCK_FAILED",
+                    b"NASFLOE_STATE_FAILED", b"NASFLOE_NATIVE_AB_FAILED"), LOGIN,
+                   once=(TRIAL, checked, active))
+        verify_consumed(expected)
+        available = re.findall(rb"^RAUC_NATIVE_STATUS_MemAvailable:\s+([0-9]+) kB", log, re.M)
+        if len(available) != 1:
+            raise RuntimeError("missing candidate memory observation")
+
+        _, after_try = expected
+        env.write_bytes(after_try)
+        order = f"{trial_slot} {prior_slot}"
+        expect_flags(order, 1, 1)
+        run_host_rauc(trial_slot, "mark-good", "booted")
+        expect_flags(order, 1, 0)
+        # Persist the test confirmation with the RAUC result, not in a
+        # separate transition that could re-arm an unconfirmed guest.
+        tool(host / "grub-editenv", env, "set", f"nasfloe_confirmed={confirm_token}")
+        expect_flags(order, 1, 0, confirmed=confirm_token)
+        write_env_exactly(after_try, env.read_bytes(), "confirmed")
+
+        final_hash = digest(disk)
+        for index in range(2):
+            shutil.copyfile(ovmf_vars, variables)
+            boot(with_health(valid_media), (promoted,) + prefix + (checked, active, LOGIN),
+                 (PRIOR, TRIAL, mismatch, unhealthy, PANIC, b"NASFLOE_STOCK_FAILED",
+                  b"NASFLOE_STATE_FAILED", b"NASFLOE_NATIVE_AB_FAILED"), LOGIN,
+                 once=(promoted, checked, active))
+            if digest(disk) != final_hash:
+                raise RuntimeError(f"confirmed cold boot {index + 1} changed the disk")
+        if tuple(map(digest, rauc_health)) != health_before:
+            raise RuntimeError("read-only health fixture media changed")
+        print(f"NASFLOE_RAUC_MARK_GOOD_OK slot={trial_slot} cold_boots=2 "
+              f"mem_available_kib={int(available[0])}", flush=True)
 
     if ready_release is not None:
         import re

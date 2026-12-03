@@ -295,3 +295,30 @@ candidate marked bad, the prior slot boots normally. RAUC does not run
 from the booted NAS, and the fixture never marks a candidate good.
 There is no production updater or automatic repair of a damaged
 environment.
+
+### Verify candidate health before confirming the disposable trial
+
+In the same signed staging command, also pass `--rauc-grub-confirm`.
+Run it in both directions (the second command adds `--reverse-stage`).
+This opt-in fixture first proves automatic rollback as above. A candidate
+that reaches login but reports a mismatch with the release expected by an
+independent read-only observer disk is not confirmed. A fresh boot must
+return to the previous slot.
+
+Confirmation requires the exact candidate boot, the expected mounted
+root and read-only shared state, the preserved settings sentinel, the
+expected staged release and the late observer completion. The host then
+runs pinned RAUC `status mark-good booted` against its private environment,
+requiring the candidate's consumed try flag to be cleared and the old
+slot's flags to stay unchanged. The host persists that result and a
+fixture-only confirmation token identifying the slot, root PARTUUID and
+release in one environment block. A second change to the block is not
+needed to enter confirmed mode. Two independent OVMF cold boots must
+boot the confirmed slot with no additional writes and recheck health.
+The entire original staged disk, shared settings, and observer media
+must remain byte-identical.
+
+The confirmation token is not a cryptographic boot measurement. The test
+does not demonstrate atomicity under a torn ESP write, healthy startup of
+real services on a NAS, or guest-initiated promotion. The token and the
+test GRUB configuration are not production artifacts.
