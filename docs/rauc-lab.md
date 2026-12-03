@@ -18,7 +18,17 @@ scripts/configure-rauc-lab.sh /path/to/buildroot-2025.02.20 "$PWD/out-rauc-lab"
 make -C "$PWD/out-rauc-lab" rauc host-rauc linux
 ```
 
-These targets build tools and a kernel, not an installer or a NAS image.
+The host-side smoke test checks a trusted bundle, an unrelated signer and a
+changed payload. It creates its own temporary certificates and files and
+never runs an install. It needs OpenSSL, RAUC 1.13 and the matching SquashFS
+commands on PATH. For the Buildroot host build:
+
+```sh
+PATH="$PWD/out-rauc-lab/host/bin:$PATH" python3 -B tests/rauc-bundle-lab.py
+```
+
+The build targets produce tools and a kernel, not an installer or a NAS
+image. Passing the host test does not verify guest dm-verity or A/B recovery.
 Before considering a new update command:
 
 1. Verify the target can accept a test-signed verity bundle offline and
