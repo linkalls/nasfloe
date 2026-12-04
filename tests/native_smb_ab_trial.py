@@ -375,7 +375,7 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     if rauc_health is not None:
         import re
 
-        valid_media, bad_release_media = rauc_health
+        valid_media, bad_release_media, bad_digest_media, bad_esp_media = rauc_health
         if any(not p.is_file() or "," in str(p) for p in rauc_health):
             raise ValueError("expected regular read-only health fixture media")
         health_before = tuple(map(digest, rauc_health))
@@ -403,11 +403,27 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         good_boot("after-unhealthy-release")
         print(f"NASFLOE_RAUC_HEALTH_REJECTED release_mismatch slot={trial_slot}", flush=True)
 
+        digest_mismatch = b"NASFLOE_RAUC_NATIVE_ROOT_DIGEST_MISMATCH"
+        eligible = b"NASFLOE_RAUC_NATIVE_TRIAL_OBSERVED"
+        already_confirmed = b"NASFLOE_RAUC_NATIVE_ALREADY_CONFIRMED"
         expected = arm()
-        log = boot(with_health(valid_media), (TRIAL,) + prefix + (checked, active, LOGIN),
+        boot(with_health(bad_digest_media), (TRIAL,) + prefix + (checked, digest_mismatch, unhealthy, LOGIN),
+             (PRIOR, promoted, eligible, active, PANIC), LOGIN, once=(TRIAL, digest_mismatch))
+        verify_consumed(expected)
+        good_boot("after-root-digest-mismatch")
+
+        esp_mismatch = b"NASFLOE_RAUC_NATIVE_ESP_MISMATCH"
+        expected = arm()
+        boot(with_health(bad_esp_media), (TRIAL,) + prefix + (checked, esp_mismatch, unhealthy, LOGIN),
+             (PRIOR, promoted, eligible, active, PANIC), LOGIN, once=(TRIAL, esp_mismatch))
+        verify_consumed(expected)
+        good_boot("after-esp-mismatch")
+
+        expected = arm()
+        log = boot(with_health(valid_media), (TRIAL,) + prefix + (checked, eligible, active, LOGIN),
                    (PRIOR, promoted, mismatch, unhealthy, PANIC, b"NASFLOE_STOCK_FAILED",
                     b"NASFLOE_STATE_FAILED", b"NASFLOE_NATIVE_AB_FAILED"), LOGIN,
-                   once=(TRIAL, checked, active))
+                   once=(TRIAL, checked, eligible, active))
         verify_consumed(expected)
         available = re.findall(rb"^RAUC_NATIVE_STATUS_MemAvailable:\s+([0-9]+) kB", log, re.M)
         if len(available) != 1:
@@ -428,10 +444,10 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         final_hash = digest(disk)
         for index in range(2):
             shutil.copyfile(ovmf_vars, variables)
-            boot(with_health(valid_media), (promoted,) + prefix + (checked, active, LOGIN),
-                 (PRIOR, TRIAL, mismatch, unhealthy, PANIC, b"NASFLOE_STOCK_FAILED",
+            boot(with_health(valid_media), (promoted,) + prefix + (checked, already_confirmed, active, LOGIN),
+                 (PRIOR, TRIAL, eligible, mismatch, unhealthy, PANIC, b"NASFLOE_STOCK_FAILED",
                   b"NASFLOE_STATE_FAILED", b"NASFLOE_NATIVE_AB_FAILED"), LOGIN,
-                 once=(promoted, checked, active))
+                 once=(promoted, checked, already_confirmed, active))
             if digest(disk) != final_hash:
                 raise RuntimeError(f"confirmed cold boot {index + 1} changed the disk")
         if tuple(map(digest, rauc_health)) != health_before:

@@ -322,3 +322,16 @@ The confirmation token is not a cryptographic boot measurement. The test
 does not demonstrate atomicity under a torn ESP write, healthy startup of
 real services on a NAS, or guest-initiated promotion. The token and the
 test GRUB configuration are not production artifacts.
+
+In the disposable confirmation case, the booted guest also reads the
+active slot's full SHA-256 and a read-only mount of the ESP on that root
+disk. It compares the root digest, selected slot and ESP geometry with a
+separate read-only test medium created from the same payload used for the
+verity bundle. An incorrect expected root digest or ESP start must withhold
+confirmation and fall back on the next boot. The observer distinguishes a
+consumed try flag from an already-confirmed block with the exact fixture
+token. It neither runs RAUC mark-good nor writes to either partition.
+This binds the checks in the VM fixture, not a trust chain on a real NAS:
+the independent expectations are supplied by the test harness, the ESP is
+a same-disk GPT sibling rather than proof of firmware boot provenance, and
+the host still performs the only confirmation write.

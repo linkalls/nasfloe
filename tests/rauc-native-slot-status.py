@@ -294,17 +294,36 @@ def main():
             path.write_bytes(data)
             path.chmod(mode & 0o777)
         media = make_media(native, stage, contents, "media.ext4", 32 * 1024 * 1024)
-        def health_inputs(inspect_media):
+        def health_inputs(candidate):
             if not args.rauc_grub_confirm:
                 return None
             marker = contents / "expected-release"
             original = marker.read_bytes()
-            marker.write_bytes(b"different-release\n")
+            # The staged slot is checked byte-for-byte against the verity
+            # bundle payload before this separately supplied expectation is used.
+            fields = {
+                "trial-root.sha256": digest(candidate).hex(),
+                "trial-slot": "A" if args.reverse_stage else "B",
+                "ESP.start": str(parts[0][0] // 512),
+                "ESP.size": str(parts[0][1] // 512),
+            }
+            for name, value in fields.items():
+                (contents / name).write_text(value + "\n", encoding="ascii")
             try:
+                verified = make_media(native, stage, contents, "health.ext4", 32 * 1024 * 1024)
+                (contents / "trial-root.sha256").write_text("0" * 64 + "\n", encoding="ascii")
+                bad_digest = make_media(native, stage, contents, "wrong-digest.ext4", 32 * 1024 * 1024)
+                (contents / "trial-root.sha256").write_text(fields["trial-root.sha256"] + "\n", encoding="ascii")
+                (contents / "ESP.start").write_text(str(int(fields["ESP.start"]) + 1) + "\n", encoding="ascii")
+                bad_esp = make_media(native, stage, contents, "wrong-esp.ext4", 32 * 1024 * 1024)
+                (contents / "ESP.start").write_text(fields["ESP.start"] + "\n", encoding="ascii")
+                marker.write_bytes(b"different-release\n")
                 mismatch = make_media(native, stage, contents, "wrong-release.ext4", 32 * 1024 * 1024)
             finally:
                 marker.write_bytes(original)
-            return inspect_media, mismatch
+                for name in fields:
+                    (contents / name).unlink()
+            return verified, mismatch, bad_digest, bad_esp
 
         chosen_b = stage / "observed-b.img"
         toggle_loader_order(chosen_b, source, stage, parts, native / "host/bin/mcopy")
@@ -360,7 +379,7 @@ def main():
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
             inspect_media = make_media(native, stage, contents, "reverse-inspect.ext4", 32 * 1024 * 1024)
 
-            health = health_inputs(inspect_media)
+            health = health_inputs(candidate)
 
             def boot_after_reverse(disk, vars_file):
                 disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,
@@ -439,7 +458,7 @@ def main():
             (contents / "expected-release").write_text("nasfloe-real-rauc-test-release\n", encoding="ascii")
             inspect_media = make_media(native, stage, contents, "inspect-media.ext4", 32 * 1024 * 1024)
 
-            health = health_inputs(inspect_media)
+            health = health_inputs(candidate)
 
             def boot_after_stage(disk, vars_file):
                 disk_boot(args.qemu, disk, inputs[2], vars_file, 256, "virtio", True,

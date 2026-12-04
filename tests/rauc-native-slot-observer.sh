@@ -202,6 +202,78 @@ if [ -f "$mnt/expected-release" ]; then
     fi
     echo NASFLOE_RAUC_NATIVE_STAGED_IMAGE_BOOTED
 fi
+if [ -f "$mnt/trial-slot" ]; then
+    # The independent fixture medium is read-only. This observer only reads
+    # the GPT sibling and the active slot; it never changes GRUB or the state.
+    [ "$(cat "$mnt/trial-slot")" = "$slot" ]
+    disk_sequence=$(cat "$disk/diskseq")
+    expected_digest=$(cat "$mnt/trial-root.sha256")
+    printf '%s\n' "$expected_digest" | grep -Eq '^[0-9a-f]{64}$'
+    actual_digest=$(sha256sum "$active") || exit 1
+    if [ "${actual_digest%% *}" != "$expected_digest" ]; then
+        echo NASFLOE_RAUC_NATIVE_ROOT_DIGEST_MISMATCH
+        exit 1
+    fi
+    esp=
+    for entry in "$disk"/*/partition; do
+        [ -f "$entry" ] || continue
+        [ "$(cat "$entry")" = 1 ] || continue
+        [ -z "$esp" ] || exit 1
+        esp=${entry%/partition}
+    done
+    [ -n "$esp" ] && [ -b "/dev/${esp##*/}" ]
+    if [ "$(cat "$esp/start")" != "$(cat "$mnt/ESP.start")" ] ||
+       [ "$(cat "$esp/size")" != "$(cat "$mnt/ESP.size")" ]; then
+        echo NASFLOE_RAUC_NATIVE_ESP_MISMATCH
+        exit 1
+    fi
+    esp_dev=$(cat "$esp/dev")
+    [ "$(readlink -f "/sys/dev/block/$esp_dev")" = "$esp" ]
+    esp_dir=$scratch/trial-esp
+    mkdir "$esp_dir"
+    mount -t vfat -o ro,nodev,nosuid,noexec "/dev/${esp##*/}" "$esp_dir"
+    if ! awk -v m="$esp_dir" -v d="$esp_dev" '
+        $5==m {n++; if ($3==d && $4=="/" && $6~/^ro(,|$)/)
+            for(i=7;i+3<=NF;i++) if($i=="-" && $(i+1)=="vfat" && $(i+3)~/^ro(,|$)/) ok=1 }
+        END {exit !(n==1 && ok)}' /proc/self/mountinfo; then
+        umount "$esp_dir"
+        exit 1
+    fi
+    result=$(
+        grubenv=$esp_dir/EFI/BOOT/grubenv
+        [ -f "$grubenv" ] && [ "$(wc -c < "$grubenv")" -eq 1024 ] &&
+        awk -v current="$slot" -v prior="$inactive" \
+            -v confirmation="$slot:$id:$(cat "$mnt/expected-release")" '
+            NR==1 { if ($0!="# GRUB Environment Block") exit 1; next }
+            /^#+$/ { if (++pad!=1) exit 1; next }
+            /^# / { if (NR!=2 || pad) exit 1; next }
+            {
+                if (pad || !index($0,"=")) exit 1
+                key=$0; sub(/=.*/, "", key); val=substr($0,length(key)+2)
+                if (key !~ /^(ORDER|[AB]_(OK|TRY)|nasfloe_fixture_arm|nasfloe_confirmed)$/ || ++seen[key]!=1) exit 1
+                data[key]=val
+            }
+            END {
+                if (!pad || data["ORDER"]!=current " " prior ||
+                    data[prior "_OK"]!="1" || data[prior "_TRY"]!="0" ||
+                    data[current "_OK"]!="1" || data["nasfloe_fixture_arm"] !~ /^[1-9][0-9]*$/) exit 1
+                if (data[current "_TRY"]=="1" && !seen["nasfloe_confirmed"])
+                    print "NASFLOE_RAUC_NATIVE_TRIAL_OBSERVED"
+                else if (data[current "_TRY"]=="0" && data["nasfloe_confirmed"]==confirmation)
+                    print "NASFLOE_RAUC_NATIVE_ALREADY_CONFIRMED"
+                else exit 1
+            }' "$grubenv"
+    ) || { umount "$esp_dir"; exit 1; }
+    umount "$esp_dir"
+    [ "$(awk '$5=="/" {n++;d=$3; o=$6} END {if(n!=1 || o !~ /^ro(,|$)/) exit 1; print d}' /proc/self/mountinfo)" = "$root_dev" ]
+    [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ]
+    [ "$(readlink -f "/sys/dev/block/$esp_dev")" = "$esp" ]
+    [ "$(cat "$disk/diskseq")" = "$disk_sequence" ]
+    case "$result" in
+        NASFLOE_RAUC_NATIVE_TRIAL_OBSERVED|NASFLOE_RAUC_NATIVE_ALREADY_CONFIRMED) echo "$result" ;;
+        *) exit 1 ;;
+    esac
+fi
 if [ -f "$mnt/staged.sha256" ]; then
     . /etc/nasfloe-rauc-stage-test.sh
 fi
