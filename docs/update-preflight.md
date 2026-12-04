@@ -228,7 +228,11 @@ entire partition.
 `booted_payload=verified_under_running_policy` means only those bytes
 match that signed manifest under the already-running policy. Missing
 files or a mismatch give `booted_payload=unverified` and exit 1.
-Both outcomes report `update_apply=unavailable`. This is for the native
+Both outcomes report `boot_attempt=unverified` and
+`update_apply=unavailable`. The verifier pins the state directory and
+rechecks the three proof records after reading the slot; this detects
+visible changes, not a race-free or authenticated filesystem snapshot.
+This is for the native
 v1 manifest format (not a verifier for RAUC bundle signatures). It neither
 creates the records nor authorizes a write. The pending attempt ID and slot
 field are not signed, so this check does not prove a fresh update attempt,
@@ -241,7 +245,9 @@ python3 tests/native-smb-ab-uefi.py BUILD OVMF_CODE OVMF_VARS \
   --signed-stage --candidate-verify --booted-proof
 ```
 
-It boots the signed B image and then checks old-slot, missing manifest,
+It boots the signed B image with two different pending attempt IDs using
+the same signature and asserts that neither attests a trial. It also
+checks old-slot, missing manifest,
 invalid signature, mismatched pending digest, and mismatched running
 payload cases. The test runner compares the complete disks before and
 after the read-only guest boot.

@@ -382,9 +382,9 @@ def main():
             cases += [("floor_b", stage / "floor_b.img", "sata", cases[1][3])]
         sha, attempt = "c3" * 32, "ab" * 16
         pending_records = {}
-        def pending(slot, release, digest=sha):
+        def pending(slot, release, digest=sha, attempt_id=attempt):
             return (f"nasfloe-native-pending-v1\nslot={slot}\nrelease={release}\n"
-                    f"sha256={digest}\nattempt={attempt}\n").encode()
+                    f"sha256={digest}\nattempt={attempt_id}\n").encode()
         if cfg.pending_observation:
             pending_records = {
                 "pending_a": pending("B", 2),
@@ -405,6 +405,10 @@ def main():
             good_pending = pending("B", 2, valid_sha)
             cases_proof = (
                 ("good", "B", good_pending, staged_manifest, True, True),
+                # The exact same signature predates this fresh pending ID.
+                # The bytes still match but the observer must not attest a trial.
+                ("alternate-attempt", "B", pending("B", 2, valid_sha, "ed" * 16),
+                 staged_manifest, True, True),
                 ("old-slot", "A", good_pending, staged_manifest, True, False),
                 ("no-manifest", "B", good_pending, None, True, False),
                 ("bad-signature", "B", good_pending, staged_manifest, False, False),

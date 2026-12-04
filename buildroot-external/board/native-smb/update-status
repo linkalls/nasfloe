@@ -30,7 +30,7 @@ candidate_unavailable() {
     exit 0
 }
 proof_unavailable() {
-    printf 'booted_payload=unverified\nupdate_apply=unavailable\n'
+    printf 'booted_payload=unverified\nboot_attempt=unverified\nupdate_apply=unavailable\n'
     exit 1
 }
 state_unavailable() {
@@ -77,7 +77,7 @@ if [ "$booted_proof" = 1 ]; then
     [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
     [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] &&
     [ "$(cat "$proof_parent/diskseq")" = "$disk_sequence" ] || proof_unavailable
-    printf '%s\nupdate_apply=unavailable\n' "$result"
+    printf '%s\nboot_attempt=unverified\nupdate_apply=unavailable\n' "$result"
     exit 0
 fi
 # A verifier's running-image policy is not a device-wide release floor,

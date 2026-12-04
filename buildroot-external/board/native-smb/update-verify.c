@@ -196,20 +196,26 @@ static int state_mount(const char *id_text, uint64_t *expected_id)
     return state;
 }
 
-static int state_record(const char *id, const char *name, char *record, size_t limit)
+static int state_record_at(int state, uint64_t expected, const char *name, char *record, size_t limit)
 {
-    uint64_t expected, size;
-    int state = state_mount(id, &expected);
+    uint64_t size;
     int path = openat(state, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
-    int missing = path < 0 && errno == ENOENT;
-    if (close(state)) reject("cannot close state directory");
-    if (missing) return -1;
+    if (path < 0 && errno == ENOENT) return -1;
     if (path < 0 || mount_id(path) != expected) reject("unexpected state record mount");
     int fd = regular_fd(path, &size, 1);
     if (size > limit) reject("state record too large");
     read_exact(fd, record, (size_t)size);
     end_file(fd);
     return (int)size;
+}
+
+static int state_record(const char *id, const char *name, char *record, size_t limit)
+{
+    uint64_t expected;
+    int state = state_mount(id, &expected);
+    int n = state_record_at(state, expected, name, record, limit);
+    if (close(state)) reject("cannot close state directory");
+    return n;
 }
 
 static int observe_floor(const char *id_text)
@@ -245,11 +251,8 @@ struct pending_identity {
     char slot, sha[65], attempt[33];
 };
 
-static int read_pending(const char *id, struct pending_identity *pending)
+static void parse_pending(const char *record, size_t size, struct pending_identity *pending)
 {
-    char record[224];
-    int size = state_record(id, "update-pending", record, sizeof(record));
-    if (size < 0) return 0;
     const char *p = record, *end = record + size;
     literal(&p, end, "nasfloe-native-pending-v1\nslot=");
     if (p == end || (*p != 'A' && *p != 'B')) reject("invalid pending slot");
@@ -263,6 +266,14 @@ static int read_pending(const char *id, struct pending_identity *pending)
     memcpy(pending->attempt, hex_field(&p, end, 32), 32);
     pending->attempt[32] = 0;
     if (!pending->release || end - p != 1 || *p != '\n') reject("invalid pending record");
+}
+
+static int read_pending(const char *id, struct pending_identity *pending)
+{
+    char record[224];
+    int size = state_record(id, "update-pending", record, sizeof(record));
+    if (size < 0) return 0;
+    parse_pending(record, (size_t)size, pending);
     return 1;
 }
 
@@ -392,13 +403,16 @@ static int observe_booted_proof(const char *state_id, const char *active, const 
     partition_parent(st.st_dev, state_disk, '3');
     if (strcmp(root_disk, state_disk)) reject("state is not on the booted slot's disk");
     struct pending_identity pending;
-    if (!read_pending(state_id, &pending) || pending.slot != *active ||
-        !running || pending.release != running)
+    char record[224];
+    int record_len = state_record_at(state, pinned_id, "update-pending", record, sizeof(record));
+    if (record_len < 0) reject("pending record absent");
+    parse_pending(record, (size_t)record_len, &pending);
+    if (pending.slot != *active || !running || pending.release != running)
         reject("no active pending release matching the running policy");
     char manifest[512];
     uint8_t sig[ED25519_SIGNATURE_SIZE];
-    int n = state_record(state_id, "update-pending.manifest", manifest, sizeof(manifest));
-    if (n < 0 || state_record(state_id, "update-pending.sig", (char *)sig, sizeof(sig)) != sizeof(sig))
+    int n = state_record_at(state, pinned_id, "update-pending.manifest", manifest, sizeof(manifest));
+    if (n < 0 || state_record_at(state, pinned_id, "update-pending.sig", (char *)sig, sizeof(sig)) != sizeof(sig))
         reject("pending signature material missing or incomplete");
     struct signed_image image = signed_image(key, manifest, (size_t)n, sig);
     if (image.release != running || strcmp(pending.sha, image.sha))
@@ -414,6 +428,16 @@ static int observe_booted_proof(const char *state_id, const char *active, const 
     if (fd < 0 || close(path) || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != image.size)
         reject("signed image must fill the complete booted slot");
     check_image_fd(fd, bytes, image.sha);
+    /* Do not report a positive result if the proof inputs visibly changed
+     * during the partition read. Agreement is not filesystem attestation. */
+    char again[sizeof(manifest)];
+    if (state_record_at(state, pinned_id, "update-pending", again, sizeof(record)) != record_len ||
+        memcmp(again, record, (size_t)record_len) ||
+        state_record_at(state, pinned_id, "update-pending.manifest", again, sizeof(manifest)) != n ||
+        memcmp(again, manifest, (size_t)n) ||
+        state_record_at(state, pinned_id, "update-pending.sig", again, sizeof(sig)) != (int)sizeof(sig) ||
+        memcmp(again, sig, sizeof(sig)))
+        reject("pending proof inputs changed during verification");
     if (close(fd) || close(root) || close(state)) reject("cannot close boot proof inputs");
     puts("booted_payload=verified_under_running_policy");
     return 0;
