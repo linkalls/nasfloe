@@ -5,14 +5,15 @@ candidate=0 recovery=0 booted_proof=0
 case "$#:${1-}" in
     0:) ;;
     1:--booted-proof) booted_proof=1 ;;
+    1:--booted-proof-json) booted_proof=2 ;;
     1:--recovery-json) recovery=1 ;;
     4:--candidate) candidate=1; shift ;;
-    *) echo 'Usage: nasfloe-update-status [--recovery-json | --booted-proof | --candidate MANIFEST SIGNATURE PAYLOAD]' >&2; exit 2 ;;
+    *) echo 'Usage: nasfloe-update-status [--recovery-json | --booted-proof | --booted-proof-json | --candidate MANIFEST SIGNATURE PAYLOAD]' >&2; exit 2 ;;
 esac
 report() {
     # Values passed here are only fixed tokens or the validated A/B slot.
     active_slot=$1 state_status=$2 reason=$3
-    [ "$recovery" = 1 ] || [ "$booted_proof" = 1 ] || printf 'update_apply=unavailable\nactive_slot=%s\nstate=%s\nreason=%s\n' "$1" "$2" "$3"
+    [ "$recovery" = 1 ] || [ "$booted_proof" != 0 ] || printf 'update_apply=unavailable\nactive_slot=%s\nstate=%s\nreason=%s\n' "$1" "$2" "$3"
 }
 settings_report() {
     if [ "$recovery" = 1 ]; then
@@ -29,9 +30,18 @@ candidate_unavailable() {
     fi
     exit 0
 }
-proof_unavailable() {
-    printf 'booted_payload=unverified\nboot_attempt=unverified\nupdate_apply=unavailable\n'
+proof_report() {
+    # Only fixed values from this script, never disk data interpolated directly.
+    if [ "$booted_proof" = 2 ]; then
+        printf '{"schema":1,"booted_payload":"%s","boot_attempt":"unverified","update_apply":"unavailable"}\n' "$1"
+        exit 0
+    fi
+    printf 'booted_payload=%s\nboot_attempt=unverified\nupdate_apply=unavailable\n' "$1"
+    [ "$1" = verified_under_running_policy ] && exit 0
     exit 1
+}
+proof_unavailable() {
+    proof_report unverified
 }
 state_unavailable() {
     [ "$booted_proof" = 0 ] || proof_unavailable
@@ -66,7 +76,7 @@ state=$(readlink -f "/sys/dev/block/$state_dev") &&
 [ "$(cat "$state/partition" 2>/dev/null)" = 3 ] ||
     { report "$slot" unverified state_mount_mismatch; state_unavailable; }
 report "$slot" sibling_readonly native_apply_not_implemented
-if [ "$booted_proof" = 1 ]; then
+if [ "$booted_proof" != 0 ]; then
     proof_parent=${root%/*}
     disk_sequence=$(cat "$proof_parent/diskseq") || proof_unavailable
     case "$disk_sequence" in ''|0*|*[!0-9]*) proof_unavailable ;; esac
@@ -77,8 +87,7 @@ if [ "$booted_proof" = 1 ]; then
     [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$root" ] &&
     [ "$(readlink -f "/sys/dev/block/$state_dev")" = "$state" ] &&
     [ "$(cat "$proof_parent/diskseq")" = "$disk_sequence" ] || proof_unavailable
-    printf '%s\nboot_attempt=unverified\nupdate_apply=unavailable\n' "$result"
-    exit 0
+    proof_report verified_under_running_policy
 fi
 # A verifier's running-image policy is not a device-wide release floor,
 # and neither policy status nor a sibling mount authorizes update writes.

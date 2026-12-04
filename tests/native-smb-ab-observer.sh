@@ -121,6 +121,12 @@ case "$proof_rc" in
     *) exit 1 ;;
 esac
 [ "$proof" = "$(printf 'booted_payload=%s\nboot_attempt=unverified\nupdate_apply=unavailable' "$proof_result")" ]
+json=$(nasfloectl recovery --booted-proof --json)
+[ "$json" = "$(printf '{"schema":1,"booted_payload":"%s","boot_attempt":"unverified","update_apply":"unavailable"}' "$proof_result")" ]
+if nasfloectl recovery --booted-proof --json --local >/dev/null 2>&1; then
+    exit 1
+fi
+echo "NASFLOE_NATIVE_PROOF_JSON=$json"
 echo "NASFLOE_NATIVE_BOOT_PROOF=$proof_result"
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

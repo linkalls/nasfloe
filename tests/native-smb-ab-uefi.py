@@ -439,6 +439,11 @@ def main():
                 verdict = "verified_under_running_policy" if ok else "unverified"
                 if re.findall(r"^NASFLOE_NATIVE_BOOT_PROOF=([a-z_]+)$", check.stdout, re.M) != [verdict]:
                     raise RuntimeError(f"unexpected booted proof: {label}")
+                rows = re.findall(r"^NASFLOE_NATIVE_PROOF_JSON=(.+)$", check.stdout, re.M)
+                if rows != [json.dumps({"schema": 1, "booted_payload": verdict,
+                                        "boot_attempt": "unverified", "update_apply": "unavailable"},
+                                       separators=(",", ":"))]:
+                    raise RuntimeError(f"unexpected booted proof CLI JSON: {label}")
                 print(f"NASFLOE_NATIVE_BOOT_PROOF_CASE_OK {label}", flush=True)
                 target.unlink()
         for name, target, bus, options in cases:

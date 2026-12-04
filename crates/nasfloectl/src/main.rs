@@ -157,7 +157,9 @@ fn main() {
     } else if args == ["firmware-boot", "--json"] {
         firmware::run(&mut out)
     } else if args == ["recovery", "--json"] {
-        recovery::run(&mut out)
+        recovery::run(&mut out, recovery::Mode::Summary)
+    } else if args == ["recovery", "--booted-proof", "--json"] {
+        recovery::run(&mut out, recovery::Mode::BootedProof)
     } else if args == ["loader-esp", "--json"] {
         loader_esp::run(&mut out)
     } else if let [cmd, flag, id, seq] = args.as_slice() {
@@ -194,7 +196,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl recovery --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl nvme-health --json <nvmeN> <serial> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
+    eprintln!("Usage: nasfloectl <disks|protection|raid> --json [--local] | nasfloectl protection --console | nasfloectl firmware-boot --json | nasfloectl loader-esp --json | nasfloectl recovery [--booted-proof] --json | nasfloectl raid-watch --json <mdN> <seconds> | nasfloectl nvme-health --json <nvmeN> <serial> | nasfloectl serve-local | nasfloectl install-preview --json <major:minor> <diskseq>");
     std::process::exit(2);
 }
 

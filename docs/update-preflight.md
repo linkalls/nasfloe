@@ -232,6 +232,14 @@ Both outcomes report `boot_attempt=unverified` and
 `update_apply=unavailable`. The verifier pins the state directory and
 rechecks the three proof records after reading the slot; this detects
 visible changes, not a race-free or authenticated filesystem snapshot.
+For local administration, `nasfloectl recovery --booted-proof --json`
+returns the same three verdict fields and `schema: 1`, as one JSON
+object. Exit 0 means a report was returned, not a successful proof.
+Without the native observer the JSON reports both observations as
+unverified. The command is foreground only, has no `--local` socket
+mode, and never supplies update authorization. Normal recovery status
+does not hash either slot.
+
 This is for the native
 v1 manifest format (not a verifier for RAUC bundle signatures). It neither
 creates the records nor authorizes a write. The pending attempt ID and slot
