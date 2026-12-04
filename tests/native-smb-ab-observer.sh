@@ -113,5 +113,14 @@ if printf '%s\n' "$status" | grep -qx pending_record=observed; then
     [ "$(nasfloe-update-status)" = "$status" ]
     echo NASFLOE_NATIVE_PENDING_SUBSTITUTION_REJECTED
 fi
+proof_rc=0
+proof=$(nasfloe-update-status --booted-proof) || proof_rc=$?
+case "$proof_rc" in
+    0) proof_result=verified_under_running_policy ;;
+    1) proof_result=unverified ;;
+    *) exit 1 ;;
+esac
+[ "$proof" = "$(printf 'booted_payload=%s\nupdate_apply=unavailable' "$proof_result")" ]
+echo "NASFLOE_NATIVE_BOOT_PROOF=$proof_result"
 echo "NASFLOE_NATIVE_AB_OK slot=$slot"
 trap - EXIT

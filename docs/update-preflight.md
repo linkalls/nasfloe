@@ -204,3 +204,44 @@ Subsequent OVMF boots exercise the unarmed A boot, B trial, health rejection
 and rollback to A, and healthy B promotion. Add `--watchdog` to include the
 hung-trial recovery case. The promotion fixture owns its ephemeral signer and
 disk copies. Its seeded policy models the starting release only.
+
+### Inspect the running slot against a signed pending image
+
+On a native A/B boot, an administrator can explicitly run:
+
+```sh
+nasfloe-update-status --booted-proof
+```
+
+The read-only check requires the full, read-only ext4 root and its
+read-only sibling state partition. It reads `update-pending`,
+`update-pending.manifest` and `update-pending.sig` from that state mount.
+The signature is checked with the running image's installed policy key,
+not a key from persistent state. The record, signed manifest and installed
+policy must agree on the release, and the running slot must be the slot
+named in the record. The signed size must equal the entire booted
+partition; its SHA-256 is streamed from the matching block device, not
+from a payload file. The observer checks device and mount identity again
+before returning a positive result. Normal status does not read the
+entire partition.
+
+`booted_payload=verified_under_running_policy` means only those bytes
+match that signed manifest under the already-running policy. Missing
+files or a mismatch give `booted_payload=unverified` and exit 1.
+Both outcomes report `update_apply=unavailable`. This is for the native
+v1 manifest format (not a verifier for RAUC bundle signatures). It neither
+creates the records nor authorizes a write. The pending attempt ID and slot
+field are not signed, so this check does not prove a fresh update attempt,
+an authenticated boot chain, GRUB's consumed flag, or a rollback floor.
+
+The disposable OVMF test seeds state on temporary image files only:
+
+```sh
+python3 tests/native-smb-ab-uefi.py BUILD OVMF_CODE OVMF_VARS \
+  --signed-stage --candidate-verify --booted-proof
+```
+
+It boots the signed B image and then checks old-slot, missing manifest,
+invalid signature, mismatched pending digest, and mismatched running
+payload cases. The test runner compares the complete disks before and
+after the read-only guest boot.

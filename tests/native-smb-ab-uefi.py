@@ -36,7 +36,7 @@ def sha256_ranges(path, start, length):
 
 
 def exercise_signed_stage(root, stage, source, expected, debugfs, ovmf_code, ovmf_vars,
-                          guest_uuid=None, *, verify_policy=None, confirmation=None):
+                          guest_uuid=None, *, verify_policy=None, confirmation=None, proof_signer=None):
     # Host test only: its only writable disk is a regular file constructed in
     # our private temp directory. Never take a target path from guest input.
     sys.path.insert(0, str(root / "tools"))
@@ -80,7 +80,7 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, ovmf_code, ovm
     board = "nasfloe-native-x86_64"
     digest = hashlib.sha256(clean).hexdigest()
     manifest = f"nasfloe-update-v1\nboard={board}\nrelease=2\nsize={length}\nsha256={digest}\n".encode()
-    signer = Ed25519PrivateKey.generate()
+    signer = proof_signer or Ed25519PrivateKey.generate()
     signature = signer.sign(manifest)
     key = signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     target = stage / "signed-inactive-b.img"
@@ -173,7 +173,7 @@ def exercise_signed_stage(root, stage, source, expected, debugfs, ovmf_code, ovm
     if sha256_ranges(target, start, length) != outside:
         raise RuntimeError("staging changed bytes outside B")
     print(f"NASFLOE_NATIVE_UPDATE_STAGE_OK bytes={length} sha256={digest}", flush=True)
-    return target
+    return target, manifest
 
 
 def install_verify_fixtures(root, stage, fs, debugfs, confirmation):
@@ -232,11 +232,11 @@ def install_verify_fixtures(root, stage, fs, debugfs, confirmation):
         write(f"write {source} {target}")
         if subprocess.check_output([debugfs, "-R", f"cat {target}", fs], timeout=20) != content:
             raise RuntimeError(f"candidate test fixture did not round-trip: {name}")
-    return files["installed-policy"]
+    return files["installed-policy"], signer
 
 
 def seed_state_record(stage, disk, expected, debugfs, record, name="update-floor"):
-    if name not in ("update-floor", "update-pending"):
+    if name not in ("update-floor", "update-pending", "update-pending.manifest", "update-pending.sig"):
         raise RuntimeError("unexpected fixture record name")
     # Only private fixture disks and the positively inspected state extent.
     start, length, _, _ = expected[1][2]
@@ -305,7 +305,11 @@ def main():
                         help="test observational reading of a local floor record")
     parser.add_argument("--pending-observation", action="store_true",
                         help="test read-only pending record observation")
+    parser.add_argument("--booted-proof", action="store_true",
+                        help="verify a signed pending image against the actual readonly booted slot")
     cfg = parser.parse_args()
+    if cfg.booted_proof and not (cfg.signed_stage and cfg.candidate_verify):
+        parser.error("--booted-proof requires --signed-stage and --candidate-verify")
     if cfg.floor_observation and (cfg.signed_stage or not cfg.candidate_verify):
         parser.error("--floor-observation requires --candidate-verify without --signed-stage")
     if cfg.pending_observation and (cfg.signed_stage or not cfg.candidate_verify):
@@ -338,7 +342,8 @@ def main():
             stats = subprocess.check_output([debugfs, "-R", f"stat {target}", fs], text=True)
             if "Mode:  0755" not in stats:
                 raise RuntimeError("test observer installation failed")
-        verify_policy = install_verify_fixtures(root, stage, fs, debugfs, confirmation) if cfg.candidate_verify else None
+        verify_policy, proof_signer = (install_verify_fixtures(root, stage, fs, debugfs, confirmation)
+                                       if cfg.candidate_verify else (None, None))
         image = Path(subprocess.check_output(
             [root / "scripts/build-native-smb-ab.sh", stage], text=True, timeout=60
         ).strip())
@@ -357,9 +362,10 @@ def main():
             source.seek(parts[2][0] + 1024 + 0x68)
             state_uuid = str(uuid.UUID(bytes=source.read(16)))
         if cfg.signed_stage:
-            staged = exercise_signed_stage(root, stage, image, expected, debugfs,
+            staged, staged_manifest = exercise_signed_stage(root, stage, image, expected, debugfs,
                                            cfg.ovmf_code, cfg.ovmf_vars,
-                                           state_uuid if cfg.guest_ready else None, verify_policy=verify_policy, confirmation=confirmation)
+                                           state_uuid if cfg.guest_ready else None, verify_policy=verify_policy, confirmation=confirmation,
+                                           proof_signer=proof_signer if cfg.booted_proof else None)
             # First boot is stock A without any bootloader change. Then use a
             # separate copy with A's primary superblock blanked to exercise
             # the already-tested loader fallback, not an updater promotion.
@@ -393,6 +399,44 @@ def main():
                        "sata" if name == "pending_b" else "virtio",
                        cases[1 if name == "pending_b" else 0][3])
                       for name in pending_records]
+        if cfg.booted_proof:
+            valid_sha = staged_manifest.decode().split("sha256=", 1)[1].strip()
+            wrong_sha = "de" * 32
+            good_pending = pending("B", 2, valid_sha)
+            cases_proof = (
+                ("good", "B", good_pending, staged_manifest, True, True),
+                ("old-slot", "A", good_pending, staged_manifest, True, False),
+                ("no-manifest", "B", good_pending, None, True, False),
+                ("bad-signature", "B", good_pending, staged_manifest, False, False),
+                ("unsigned-pending-digest", "B", pending("B", 2, wrong_sha), staged_manifest, True, False),
+                ("wrong-booted-payload", "B", pending("B", 2, wrong_sha),
+                 staged_manifest.replace(valid_sha.encode(), wrong_sha.encode()), True, False),
+            )
+            for label, active, record, manifest, valid_sig, ok in cases_proof:
+                target = stage / f"proof-{label}.img"
+                shutil.copyfile(staged, target)
+                seed_state_record(stage, target, expected, debugfs, record, "update-pending")
+                if manifest is not None:
+                    signature = proof_signer.sign(manifest) if valid_sig else bytes(64)
+                    for suffix, content in ((".manifest", manifest), (".sig", signature)):
+                        seed_state_record(stage, target, expected, debugfs, content, "update-pending" + suffix)
+                if active == "B":
+                    blank_slot(target, inspect_native_ab(target), (1,))
+                check = subprocess.run(
+                    [sys.executable, root / "tests/native-smb-stock-uefi.py", target,
+                     "--ovmf-code", cfg.ovmf_code, "--ovmf-vars", cfg.ovmf_vars,
+                     "--bus", "sata" if active == "B" else "virtio", "--observer",
+                     "--state-check", "mounted", "--slot", active,
+                     "--partuuid", str(parts[3 if active == "B" else 1][2])],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90,
+                )
+                print(check.stdout, end="", flush=True)
+                check.check_returncode()
+                verdict = "verified_under_running_policy" if ok else "unverified"
+                if re.findall(r"^NASFLOE_NATIVE_BOOT_PROOF=([a-z_]+)$", check.stdout, re.M) != [verdict]:
+                    raise RuntimeError(f"unexpected booted proof: {label}")
+                print(f"NASFLOE_NATIVE_BOOT_PROOF_CASE_OK {label}", flush=True)
+                target.unlink()
         for name, target, bus, options in cases:
             if name not in ("A", "staged_a"):
                 shutil.copyfile(staged if name == "staged_b" else image, target)

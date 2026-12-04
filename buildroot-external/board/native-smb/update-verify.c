@@ -4,13 +4,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/fs.h>
 #include <linux/magic.h>
+#include <limits.h>
 #include <nettle/eddsa.h>
 #include <nettle/sha2.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -237,35 +240,49 @@ static const char *hex_field(const char **p, const char *end, size_t n)
     return value;
 }
 
+struct pending_identity {
+    uint64_t release;
+    char slot, sha[65], attempt[33];
+};
+
+static int read_pending(const char *id, struct pending_identity *pending)
+{
+    char record[224];
+    int size = state_record(id, "update-pending", record, sizeof(record));
+    if (size < 0) return 0;
+    const char *p = record, *end = record + size;
+    literal(&p, end, "nasfloe-native-pending-v1\nslot=");
+    if (p == end || (*p != 'A' && *p != 'B')) reject("invalid pending slot");
+    pending->slot = *p++;
+    literal(&p, end, "\nrelease=");
+    pending->release = decimal(&p, end);
+    literal(&p, end, "\nsha256=");
+    memcpy(pending->sha, hex_field(&p, end, 64), 64);
+    pending->sha[64] = 0;
+    literal(&p, end, "\nattempt=");
+    memcpy(pending->attempt, hex_field(&p, end, 32), 32);
+    pending->attempt[32] = 0;
+    if (!pending->release || end - p != 1 || *p != '\n') reject("invalid pending record");
+    return 1;
+}
+
 /* This binds the record's shape and claimed release/slot to the running
  * policy. It does not verify the candidate bytes or prove a trial boot. */
 static int observe_pending(const char *id, const char *active)
 {
     if (strcmp(active, "A") && strcmp(active, "B")) reject("invalid active slot");
-    char record[224];
-    int size = state_record(id, "update-pending", record, sizeof(record));
-    if (size < 0) {
+    struct pending_identity pending;
+    if (!read_pending(id, &pending)) {
         puts("pending_record=absent");
         return 0;
     }
-    const char *p = record, *end = record + size;
-    literal(&p, end, "nasfloe-native-pending-v1\nslot=");
-    if (p == end || (*p != 'A' && *p != 'B')) reject("invalid pending slot");
-    char slot = *p++;
-    literal(&p, end, "\nrelease=");
-    uint64_t release = decimal(&p, end);
-    literal(&p, end, "\nsha256=");
-    const char *sha = hex_field(&p, end, 64);
-    literal(&p, end, "\nattempt=");
-    const char *attempt = hex_field(&p, end, 32);
-    if (!release || end - p != 1 || *p != '\n') reject("invalid pending record");
     uint8_t key[ED25519_KEY_SIZE];
     uint64_t running = installed_policy(key);
-    if (!running || (slot == *active ? release != running : release <= running))
+    if (!running || (pending.slot == *active ? pending.release != running : pending.release <= running))
         reject("pending record does not match running policy");
     printf("pending_record=observed\nobserved_pending_slot=%c\n"
-           "observed_pending_release=%" PRIu64 "\nobserved_pending_sha256=%.64s\n"
-           "observed_pending_attempt=%.32s\n", slot, release, sha, attempt);
+           "observed_pending_release=%" PRIu64 "\nobserved_pending_sha256=%s\n"
+           "observed_pending_attempt=%s\n", pending.slot, pending.release, pending.sha, pending.attempt);
     return 0;
 }
 
@@ -290,6 +307,34 @@ static void check_image_fd(int fd, uint64_t expected, const char *hex)
             reject("payload digest mismatch");
 }
 
+struct signed_image {
+    uint64_t release, size;
+    char sha[65];
+};
+
+static struct signed_image signed_image(const uint8_t key[ED25519_KEY_SIZE],
+                                        const char *manifest, size_t len,
+                                        const uint8_t signature[ED25519_SIGNATURE_SIZE])
+{
+    struct signed_image image;
+    if (!ed25519_sha512_verify(key, len, (const uint8_t *)manifest, signature))
+        reject("invalid signature");
+    const char *p = manifest, *end = manifest + len;
+    literal(&p, end, "nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=");
+    image.release = decimal(&p, end);
+    literal(&p, end, "\nsize=");
+    image.size = decimal(&p, end);
+    if (!image.size || image.size > UINT64_C(8)*1024*1024*1024) reject("invalid image size");
+    literal(&p, end, "\nsha256=");
+    if (end - p != 65 || p[64] != '\n') reject("invalid digest field");
+    for (size_t i = 0; i < 64; ++i)
+        if (!memchr("0123456789abcdef", (unsigned char)p[i], 16))
+            reject("invalid digest field");
+    memcpy(image.sha, p, 64);
+    image.sha[64] = 0;
+    return image;
+}
+
 /* The input remains owned by the caller and open at end of file. */
 static uint64_t verify_candidate(const char *manifest_path, const char *sig_path,
                                  int fd, uint64_t actual,
@@ -301,27 +346,77 @@ static uint64_t verify_candidate(const char *manifest_path, const char *sig_path
     if (bounded(sig_path, signature, sizeof(signature)) != sizeof(signature))
         reject("invalid key or signature length");
     size_t len = bounded(manifest_path, manifest, sizeof(manifest));
-    if (!ed25519_sha512_verify(key, len, (const uint8_t *)manifest, signature))
-        reject("invalid signature");
+    struct signed_image image = signed_image(key, manifest, len, signature);
+    if (image.release <= current) reject("release must increase");
+    if (actual != image.size) reject("payload size mismatch");
+    check_image_fd(fd, image.size, image.sha);
+    *length = image.size;
+    return image.release;
+}
 
-    const char *p = manifest;
-    const char *end = manifest + len;
-    literal(&p, end, "nasfloe-update-v1\nboard=nasfloe-native-x86_64\nrelease=");
-    uint64_t release = decimal(&p, end);
-    if (release <= current) reject("release must increase");
-    literal(&p, end, "\nsize=");
-    uint64_t size = decimal(&p, end);
-    if (!size || size > UINT64_C(8)*1024*1024*1024) reject("invalid image size");
-    literal(&p, end, "\nsha256=");
-    if (end - p != 65 || p[64] != '\n') reject("invalid digest field");
-    for (size_t i = 0; i < 64; ++i)
-        if (!memchr("0123456789abcdef", (unsigned char)p[i], 16))
-            reject("invalid digest field");
-    if (actual != size) reject("payload size mismatch");
-    check_image_fd(fd, size, p);
-    *length = size;
-    return release;
+static void partition_parent(dev_t dev, char parent[PATH_MAX], char expected)
+{
+    char link[64], file[PATH_MAX];
+    snprintf(link, sizeof(link), "/sys/dev/block/%u:%u", major(dev), minor(dev));
+    if (!realpath(link, parent) || strncmp(parent, "/sys/devices/", 13))
+        reject("cannot resolve a live block partition");
+    if (snprintf(file, sizeof(file), "%s/partition", parent) >= (int)sizeof(file))
+        reject("partition path too long");
+    char number[4];
+    int d = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (d < 0 || read_retry(d, number, sizeof(number)) != 2 ||
+        number[0] != expected || number[1] != '\n' || close(d))
+        reject("unexpected partition number");
+    *strrchr(parent, '/') = 0;
+}
 
+/* No inference about who wrote the pending record, attempt freshness, GRUB
+ * selection, device-wide release floor, or firmware/key provenance. */
+static int observe_booted_proof(const char *state_id, const char *active, const char *node)
+{
+    if (strcmp(active, "A") && strcmp(active, "B")) reject("invalid active slot");
+    uint8_t key[ED25519_KEY_SIZE];
+    uint64_t running = installed_policy(key);
+    int root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    uint64_t pinned_id;
+    int state = state_mount(state_id, &pinned_id);
+    struct stat ro, st, block;
+    struct statfs rf;
+    struct statvfs vf;
+    if (root < 0 || fstat(root, &ro) || fstatfs(root, &rf) ||
+        rf.f_type != EXT4_SUPER_MAGIC || fstatvfs(root, &vf) || !(vf.f_flag & ST_RDONLY) ||
+        fstat(state, &st) || ro.st_dev == st.st_dev)
+        reject("unexpected root or state");
+    char root_disk[PATH_MAX], state_disk[PATH_MAX];
+    partition_parent(ro.st_dev, root_disk, *active == 'A' ? '2' : '4');
+    partition_parent(st.st_dev, state_disk, '3');
+    if (strcmp(root_disk, state_disk)) reject("state is not on the booted slot's disk");
+    struct pending_identity pending;
+    if (!read_pending(state_id, &pending) || pending.slot != *active ||
+        !running || pending.release != running)
+        reject("no active pending release matching the running policy");
+    char manifest[512];
+    uint8_t sig[ED25519_SIGNATURE_SIZE];
+    int n = state_record(state_id, "update-pending.manifest", manifest, sizeof(manifest));
+    if (n < 0 || state_record(state_id, "update-pending.sig", (char *)sig, sizeof(sig)) != sizeof(sig))
+        reject("pending signature material missing or incomplete");
+    struct signed_image image = signed_image(key, manifest, (size_t)n, sig);
+    if (image.release != running || strcmp(pending.sha, image.sha))
+        reject("signed manifest does not match pending release and digest");
+
+    int path = open(node, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (path < 0 || fstat(path, &block) || !S_ISBLK(block.st_mode) || block.st_rdev != ro.st_dev)
+        reject("expected the booted slot block device");
+    char proc[64];
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", path);
+    int fd = open(proc, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    uint64_t bytes;
+    if (fd < 0 || close(path) || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != image.size)
+        reject("signed image must fill the complete booted slot");
+    check_image_fd(fd, bytes, image.sha);
+    if (close(fd) || close(root) || close(state)) reject("cannot close boot proof inputs");
+    puts("booted_payload=verified_under_running_policy");
+    return 0;
 }
 
 static dev_t parse_device(const char *text)
@@ -374,6 +469,7 @@ static int observe_swap(const char *target_text, const char *disk_text)
 
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "--observe-booted-proof")) return observe_booted_proof(argv[2], argv[3], argv[4]);
     if (argc == 4 && !strcmp(argv[1], "--observe-pending")) return observe_pending(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--observe-swap")) return observe_swap(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "--observe-floor")) return observe_floor(argv[2]);
