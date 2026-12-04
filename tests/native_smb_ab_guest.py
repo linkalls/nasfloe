@@ -306,7 +306,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
         boot(command, (TRIAL, b, ro_root, same_state, SLOT_B, COPY_SYNCED),
              (V2_SYNCED, ACK, REJECTED, PANIC, PROMOTED, LOGIN), COPY_SYNCED,
              once=(TRIAL, COPY_SYNCED))
-        snapshot_state(expected)
+        snapshot_state(expected[0])
         check_schema("tmp")
         if read_file("boot-good.env") or read_file("boot-good.tmp"):
             raise RuntimeError("pre-publication cut wrote a boot acknowledgement")
@@ -322,7 +322,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     expected = arm()
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B) + migrated + (TEMP_SYNCED,),
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN), TEMP_SYNCED, once=(TRIAL, TEMP_SYNCED))
-    snapshot_state(expected)
+    snapshot_state(expected[0])
     check_retry_settings()
     cut_disk = digest(disk)
     check_schema("v2")
@@ -356,7 +356,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
          (REJECTED, PANIC, PROMOTED, TEMP_SYNCED, PUBLISHED_SYNCED,
           b"NASFLOE_NATIVE_GUEST_ACK_UNMOUNT_FAILED"),
          LOGIN, once=(TRIAL, ACK))
-    snapshot_state(expected)
+    snapshot_state(expected[0])
     check_retry_settings()
     tool(e2fsck, "-fn", state)
     for file, data in (("settings.conf", SETTINGS), ("boot-good.env", env_block(confirmation))):
@@ -385,7 +385,7 @@ def exercise_guest(disk, work, parts, build, tool, boot, command, install_config
     boot(command, (TRIAL, b, ro_root, READONLY, STOCK, same_state, SLOT_B) + migrated + (PUBLISHED_SYNCED,),
          (ACK, REJECTED, PANIC, PROMOTED, LOGIN, TEMP_SYNCED), PUBLISHED_SYNCED,
          once=(TRIAL, PUBLISHED_SYNCED))
-    snapshot_state(expected)
+    snapshot_state(expected[0])
     check_retry_settings()
     cut_disk = digest(disk)
     if read_file("settings.conf") != SETTINGS or read_file("boot-good.env") != env_block(confirmation):

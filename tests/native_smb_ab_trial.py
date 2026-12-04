@@ -2,6 +2,7 @@
 import hashlib
 import mmap
 import os
+import secrets
 import selectors
 import shutil
 import stat
@@ -165,13 +166,16 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
 
     a_counter = (b"NASFLOE_NATIVE_POLICY_COUNTER=1",) if verify_counter else ()
 
+    fixture_cmdline = b"nasfloe_trial_fixture="
+    fixture_attempt = None
+
     def good_boot(label, floor=None, extra=()):
         markers = a_counter + prior_markers
         if floor is not None:
             if not verify_counter or floor not in (1, 2):
                 raise ValueError("invalid fixture floor assertion")
             markers = (f"NASFLOE_NATIVE_TEST_FLOOR={floor} effective={floor}".encode(),) + markers
-        forbidden = (TRIAL, trial, PANIC, promoted, b"NASFLOE_NATIVE_POLICY_COUNTER=2")
+        forbidden = (TRIAL, trial, PANIC, promoted, b"NASFLOE_NATIVE_POLICY_COUNTER=2", fixture_cmdline)
         if once_only:
             markers += (b"NASFLOE_NATIVE_SIGNED_GUEST_RECOVERY_NO_MEDIA",)
             forbidden += (b"NASFLOE_NATIVE_AB_FAILED", b"NASFLOE_STOCK_FAILED",
@@ -308,19 +312,30 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         tool(host / "grub-editenv", env, "create")
         seed_env("nasfloe_trial=invalid")
         good_boot("invalid")
+        seed_env(f"{flag_name}={armed_value}")
+        good_boot("missing-attempt")
+        seed_env("nasfloe_fixture_attempt=" + "0" * 32)
+        good_boot("zero-attempt")
+        seed_env("nasfloe_fixture_attempt=" + "a" * 31)
+        good_boot("truncated-attempt")
+        seed_env("nasfloe_fixture_attempt=" + "A" * 32)
+        good_boot("noncanonical-attempt")
         seed_env(f"{flag_name}={consumed_value}")
-    consumed = env.read_bytes()
+
     good_boot("unarmed")
 
     def arm():
+        nonlocal fixture_attempt
         if rauc_flags:
             activate_rauc()
         else:
-            tool(host / "grub-editenv", env, "set", f"{flag_name}={armed_value}")
+            fixture_attempt = secrets.token_hex(16)
+            tool(host / "grub-editenv", env, "set", f"{flag_name}={armed_value}",
+                 f"nasfloe_fixture_attempt={fixture_attempt}")
         armed = env.read_bytes()
         flag = f"{flag_name}={armed_value}\n".encode()
         after_try = armed.replace(flag, f"{flag_name}={consumed_value}\n".encode())
-        if len(armed) != 1024 or armed.count(flag) != 1 or (not rauc_flags and consumed != after_try):
+        if len(armed) != 1024 or armed.count(flag) != 1:
             raise RuntimeError("unexpected GRUB environment encoding")
         if not rauc_flags:
             tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
@@ -348,7 +363,19 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         print("NASFLOE_NATIVE_RAUC_READONLY_FALLBACK_OK", flush=True)
 
     failing_boot = (TRIAL, trial, ro_root, b"Run /bin/false as init process", PANIC)
-    boot(command, failing_boot, (PRIOR, prior, LOGIN), PANIC)
+    def check_attempt(log, token, *, fallback=False):
+        # Inspect the running kernel's observed command line, not a GRUB echo
+        # or the environment block. This deliberately proves no authentication.
+        rows = [line.split() for line in log.splitlines() if b"Kernel command line:" in line]
+        ids = [[word for word in row if word.startswith(fixture_cmdline)] for row in rows]
+        wanted = [[fixture_cmdline + token.encode()]] + ([[]] if fallback else [])
+        if ids != wanted:
+            raise RuntimeError(f"wrong trial command-line observations: {ids!r}")
+
+    before_restart = fixture_attempt
+    log = boot(command, failing_boot, (PRIOR, prior, LOGIN), PANIC)
+    if not rauc_flags:
+        check_attempt(log, before_restart)
     verify_consumed(expected)
     print(f"NASFLOE_NATIVE_TRIAL_{trial_slot}_PANIC_OK esp_flag_bytes_changed=1", flush=True)
     good_boot("rollback")
@@ -359,8 +386,13 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
     install_config(2)
     expected = arm()
     restartable = [argument for argument in command if argument != "-no-reboot"]
-    boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, prior, ro_root, same_state) + a_counter + prior_markers + (LOGIN,),
-         (), LOGIN, once=(TRIAL, PANIC, PRIOR))
+    log = boot(restartable, failing_boot + (b"Rebooting in 2 seconds", PRIOR, prior, ro_root, same_state) + a_counter + prior_markers + (LOGIN,),
+               (), LOGIN, once=(TRIAL, PANIC, PRIOR))
+    if not rauc_flags:
+        if fixture_attempt == before_restart:
+            raise RuntimeError("new fixture arm did not get a distinct ID")
+        check_attempt(log, fixture_attempt, fallback=True)
+        print("NASFLOE_NATIVE_TRIAL_ID_OK rotated=1 stale_fallback=0", flush=True)
     verify_consumed(expected)
     print("NASFLOE_NATIVE_TRIAL_AUTO_REBOOT_OK esp_flag_bytes_changed=1", flush=True)
     good_boot("after-auto-reboot")
@@ -524,10 +556,10 @@ def exercise_trial(root, stage, source, build, ovmf_code, ovmf_vars, state_uuid,
         tool(host / "mcopy", "-o", "-i", esp, env, ENV_PATH)
         if outside_esp() != outside_before:
             raise RuntimeError("promotion touched something outside the fixture ESP")
-        promoted = digest(disk)
+        promoted_disk_hash = digest(disk)
         for _ in range(2):
             check_health(boot, command, b, ro_root, same_state, ready_release, promoted=True)
-            if digest(disk) != promoted:
+            if digest(disk) != promoted_disk_hash:
                 raise RuntimeError("promoted reboot wrote to the disk")
         print("NASFLOE_NATIVE_HEALTH_PROMOTION_OK cold_boots=2", flush=True)
     if guest_ready:

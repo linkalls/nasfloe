@@ -251,3 +251,15 @@ checks old-slot, missing manifest,
 invalid signature, mismatched pending digest, and mismatched running
 payload cases. The test runner compares the complete disks before and
 after the read-only guest boot.
+
+The native GRUB rollback fixture can also run with `--trial --ready`:
+each host-side arming of the disposable virtual disk gets a new ID. The
+fixture loader passes that ID to Linux only after saving and rereading
+the consumed flag. The harness checks the actual kernel command line,
+then verifies that the automatic prior-slot reboot has no trial ID.
+Missing, zero, truncated, and noncanonical trial IDs keep the prior slot
+and do not change the image. The exact disk comparison still requires
+GRUB to change only the single consumed-flag byte. This is test
+instrumentation, not replay protection: the ID lives in unsigned GRUB
+state and does not authorize promotion. Stock boot and the RAUC fixture
+do not use this ID.
